@@ -551,6 +551,7 @@
       color: var(--text-muted); background: #fff; border-top: 1px solid var(--border);
     }
   </style>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
 
@@ -2890,6 +2891,57 @@
     window.addEventListener('DOMContentLoaded', () => {
       try { loadData(); updateTruckCounts(); draft = newDraft(); renderDashboard(); }
       catch (err) { toast('Loaded with defaults'); }
+    });
+  </script>
+  <script>
+    const SUPABASE_URL = 'https://ajwkefuajvejjmsmdama.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_q6Bi0_PIbc2WRmXhGpkXvQ_2EjM1KXN';
+    const sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    async function loadFromCloud() {
+      try {
+        const { data, error } = await sbClient
+          .from('cts_app_state')
+          .select('payload')
+          .eq('id', 'main_state')
+          .single();
+
+        if (data && data.payload) {
+          const p = data.payload;
+          if (Array.isArray(p.trucks) && p.trucks.length) trucks = p.trucks;
+          if (Array.isArray(p.rounds)) rounds = p.rounds;
+          if (Array.isArray(p.truckExpenses)) truckExpenses = p.truckExpenses;
+          if (Array.isArray(p.majorMaint)) majorMaint = p.majorMaint;
+          if (Array.isArray(p.driverSalary)) driverSalary = p.driverSalary;
+
+          originalSaveData();
+          updateTruckCounts();
+          if (typeof renderDashboard === 'function') renderDashboard();
+          toast('क्लाउड डेटा सिंक हो गया');
+        }
+      } catch (e) {
+        console.log('Cloud load skipped:', e);
+      }
+    }
+
+    const originalSaveData = saveData;
+    saveData = function () {
+      originalSaveData();
+      const payload = { trucks, rounds, truckExpenses, majorMaint, driverSalary };
+      sbClient
+        .from('cts_app_state')
+        .upsert({
+          id: 'main_state',
+          payload: payload,
+          updated_at: new Date().toISOString()
+        })
+        .then(({ error }) => {
+          if (error) console.error('Cloud save error:', error);
+        });
+    };
+
+    window.addEventListener('DOMContentLoaded', () => {
+      setTimeout(loadFromCloud, 300);
     });
   </script>
 </body>
