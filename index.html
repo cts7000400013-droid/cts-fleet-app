@@ -567,6 +567,7 @@
         <button type="button" class="btn btn-outline" onclick="exportCSV()">Export CSV</button>
         <button type="button" class="btn btn-blue-soft" onclick="backupJSON()">Backup JSON</button>
         <button type="button" class="btn btn-outline" onclick="triggerRestoreJSON()">Restore JSON</button>
+        <button type="button" class="btn btn-danger-soft btn-sm" onclick="askClearAllData()">Clear All Data</button>
         <input type="file" id="restoreJsonInput" accept="application/json,.json" class="hidden" onchange="handleRestoreJSON(this)" />
       </div>
     </div>
@@ -1190,7 +1191,7 @@
 
   <div id="majorAlertModal" class="modal-bg hidden" onclick="if(event.target===this) closeMajorAlertModal()">
     <div class="modal">
-      <div class="modal-head"><h3>Major Maintenance Due Alerts (Overdue &amp; ≤ 7 Days)</h3><button type="button" class="btn btn-outline btn-xs" onclick="closeMajorAlertModal()">Close</button></div>
+      <div class="modal-head"><h3>Major Maintenance Due Alerts (Overdue &amp; ≤ 30 Days)</h3><button type="button" class="btn btn-outline btn-xs" onclick="closeMajorAlertModal()">Close</button></div>
       <div id="majorAlertModalBody" class="modal-body"></div>
       <div class="modal-foot"><button type="button" class="btn btn-primary btn-sm" onclick="closeMajorAlertModal()">Done</button></div>
     </div>
@@ -1205,6 +1206,32 @@
         <button type="button" class="btn btn-outline btn-sm" onclick="closeConfirmModal()">Cancel</button>
         <button type="button" id="confirmYesBtn" class="btn btn-danger btn-sm">Confirm</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Password Protected Clear All Data Modal -->
+  <div id="clearDataPasswordModal" class="modal-bg hidden" onclick="if(event.target===this) closeClearDataPasswordModal()">
+    <div class="modal" style="max-width:400px;">
+      <div class="modal-head">
+        <h3>Clear All Data — पासवर्ड दर्ज करें</h3>
+        <button type="button" class="btn btn-outline btn-xs" onclick="closeClearDataPasswordModal()">×</button>
+      </div>
+      <form onsubmit="handleClearAllDataPassword(event)">
+        <div class="modal-body">
+          <p style="font-size:13px; color:var(--text-muted); margin-bottom:12px;">
+            चेतावनी: यह सभी ट्रक, ट्रिप लेजर, खर्च, मेजर मेंटेनेंस और ड्राइवर सैलरी का सारा डेटा स्थायी रूप से डिलीट कर देगा। कृपया जारी रखने के लिए पासवर्ड दर्ज करें।
+          </p>
+          <div class="field">
+            <label for="clearDataPwdInput">Password *</label>
+            <input type="password" id="clearDataPwdInput" placeholder="Enter password..." autocomplete="off" required />
+          </div>
+          <p id="clearDataPwdError" class="hidden" style="color:var(--red); font-size:12.5px; font-weight:700; margin-top:8px;"></p>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-outline btn-sm" onclick="closeClearDataPasswordModal()">Cancel</button>
+          <button type="submit" class="btn btn-danger btn-sm">Verify &amp; Clear All Data</button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -1476,7 +1503,7 @@
       const days = daysUntil(nextDueIso);
       if (days === null) return { state: 'none', days: null, label: 'No Due Date', cls: 'pill-gray' };
       if (days < 0) return { state: 'overdue', days, label: `Overdue (${Math.abs(days)}d)`, cls: 'pill-red blink-pending' };
-      if (days <= 7) return { state: 'soon', days, label: days === 0 ? 'Due Today' : `Due in ${days}d`, cls: 'pill-amber' };
+      if (days <= 30) return { state: 'soon', days, label: days === 0 ? 'Due Today' : `Due in ${days}d`, cls: 'pill-amber' };
       return { state: 'ok', days, label: `OK (${days}d left)`, cls: 'pill-green' };
     }
     function getTruckDocItems(truck) {
@@ -1529,20 +1556,33 @@
       }
     }
     function loadData() {
-      const t = safeRead(TRUCKS_KEY, DEFAULT_TRUCKS);
-      trucks = Array.isArray(t) && t.length ? t : JSON.parse(JSON.stringify(DEFAULT_TRUCKS));
-      const r = safeRead(ROUNDS_KEY, DEFAULT_ROUNDS);
-      rounds = Array.isArray(r) ? r : JSON.parse(JSON.stringify(DEFAULT_ROUNDS));
-      const ex = safeRead(TRUCK_EXP_KEY, DEFAULT_TRUCK_EXPENSES);
-      truckExpenses = Array.isArray(ex) ? ex : [];
-      const mm = safeRead(MAJOR_MAINT_KEY, DEFAULT_MAJOR_MAINT);
-      majorMaint = Array.isArray(mm) ? mm : [];
-      const ds = safeRead(DRIVER_SAL_KEY, DEFAULT_DRIVER_SALARY);
-      driverSalary = Array.isArray(ds) ? ds : JSON.parse(JSON.stringify(DEFAULT_DRIVER_SALARY));
+      const hasTrucksKey = localStorage.getItem(TRUCKS_KEY) !== null;
+      const hasRoundsKey = localStorage.getItem(ROUNDS_KEY) !== null;
+      const hasExpKey = localStorage.getItem(TRUCK_EXP_KEY) !== null;
+      const hasMajorKey = localStorage.getItem(MAJOR_MAINT_KEY) !== null;
+      const hasSalKey = localStorage.getItem(DRIVER_SAL_KEY) !== null;
+
+      trucks = hasTrucksKey ? safeRead(TRUCKS_KEY, []) : JSON.parse(JSON.stringify(DEFAULT_TRUCKS));
+      rounds = hasRoundsKey ? safeRead(ROUNDS_KEY, []) : JSON.parse(JSON.stringify(DEFAULT_ROUNDS));
+      truckExpenses = hasExpKey ? safeRead(TRUCK_EXP_KEY, []) : JSON.parse(JSON.stringify(DEFAULT_TRUCK_EXPENSES));
+      majorMaint = hasMajorKey ? safeRead(MAJOR_MAINT_KEY, []) : JSON.parse(JSON.stringify(DEFAULT_MAJOR_MAINT));
+      driverSalary = hasSalKey ? safeRead(DRIVER_SAL_KEY, []) : JSON.parse(JSON.stringify(DEFAULT_DRIVER_SALARY));
+
+      if (!Array.isArray(trucks)) trucks = [];
+      if (!Array.isArray(rounds)) rounds = [];
+      if (!Array.isArray(truckExpenses)) truckExpenses = [];
+      if (!Array.isArray(majorMaint)) majorMaint = [];
+      if (!Array.isArray(driverSalary)) driverSalary = [];
 
       trucks.forEach(tr => {
         if (!tr.docs) tr.docs = {};
         if (!Array.isArray(tr.customDocs)) tr.customDocs = [];
+      });
+      rounds.forEach(r => {
+        (r.legs || []).forEach(leg => {
+          if (leg.podFileData == null) leg.podFileData = '';
+          if (leg.podFileName == null) leg.podFileName = '';
+        });
       });
       driverSalary.forEach(drv => {
         if (!Array.isArray(drv.entries)) drv.entries = [];
@@ -1555,6 +1595,71 @@
         if (!drv.dlBackPhoto) drv.dlBackPhoto = '';
       });
       saveData();
+    }
+
+    function askClearAllData() {
+      const modal = document.getElementById('clearDataPasswordModal');
+      const input = document.getElementById('clearDataPwdInput');
+      const err = document.getElementById('clearDataPwdError');
+      if (input) input.value = '';
+      if (err) {
+        err.textContent = '';
+        err.classList.add('hidden');
+      }
+      if (modal) modal.classList.remove('hidden');
+      setTimeout(() => { if (input) input.focus(); }, 60);
+    }
+
+    function closeClearDataPasswordModal() {
+      const modal = document.getElementById('clearDataPasswordModal');
+      const input = document.getElementById('clearDataPwdInput');
+      const err = document.getElementById('clearDataPwdError');
+      if (input) input.value = '';
+      if (err) {
+        err.textContent = '';
+        err.classList.add('hidden');
+      }
+      if (modal) modal.classList.add('hidden');
+    }
+
+    function handleClearAllDataPassword(e) {
+      e.preventDefault();
+      const input = document.getElementById('clearDataPwdInput');
+      const err = document.getElementById('clearDataPwdError');
+      const pwd = input ? input.value : '';
+
+      if (pwd !== '1997') {
+        if (err) {
+          err.textContent = 'गलत पासवर्ड! कृपया सही पासवर्ड दर्ज करें।';
+          err.classList.remove('hidden');
+        }
+        if (input) {
+          input.focus();
+          input.select();
+        }
+        return;
+      }
+
+      closeClearDataPasswordModal();
+      trucks = [];
+      rounds = [];
+      truckExpenses = [];
+      majorMaint = [];
+      driverSalary = [];
+      selectedTruckId = null;
+      selectedExpTruckId = null;
+      selectedDriverId = null;
+      editingRoundId = null;
+      draft = newDraft('');
+      saveData();
+      updateTruckCounts();
+      renderDashboard();
+      renderLedger();
+      renderExpenses();
+      renderSalary();
+      renderTrucks();
+      switchTab('dashboard');
+      toast('सभी डेटा सफलतापूर्वक डिलीट हो गया।');
     }
 
     // JSON Backup & Restore
@@ -1776,7 +1881,7 @@
         driverExp: '', loadingExp: '', commission: '', rtoExp: '', otherExp: '', otherNote: '',
         advances: [], actualBalance: '', balanceMode: 'Account', balanceDate: '',
         autoAdjust: true, podStatus: 'Pending', settlementStatus: 'Pending',
-        podFileName: '', subTab: 'loading', collapsed: false
+        podFileName: '', podFileData: '', subTab: 'loading', collapsed: false
       };
     }
     function newDraft(truckId) {
@@ -1909,13 +2014,45 @@
     }
 
     function openMajorAlertModal() {
-      const alerts = majorMaint.filter(m => m.nextDueDate).map(m => ({ m, st: majorDueStatus(m.nextDueDate), t: trucks.find(x => x.id === m.truckId) })).filter(x => x.st.state === 'overdue' || x.st.state === 'soon').sort((a, b) => a.st.days - b.st.days);
+      const alerts = majorMaint
+        .filter(m => m.nextDueDate)
+        .map(m => ({ m, st: majorDueStatus(m.nextDueDate), t: trucks.find(x => x.id === m.truckId) }))
+        .filter(x => x.st.state === 'overdue' || x.st.state === 'soon')
+        .sort((a, b) => a.st.days - b.st.days);
+
       const body = document.getElementById('majorAlertModalBody');
-      body.innerHTML = alerts.length ? alerts.map(a => `
-        <div style="border:1px solid ${a.st.state === 'overdue' ? 'var(--red-border)' : 'var(--amber-border)'}; background:${a.st.state === 'overdue' ? 'var(--red-soft)' : 'var(--amber-soft)'}; border-radius:8px; padding:10px 12px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-          <div><strong>${esc(a.t ? a.t.regNo : 'Truck')}</strong> • ${esc(a.m.item)}<div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">Changed: ${fmtDate(a.m.lastDate)} • Next Due: <strong>${fmtDate(a.m.nextDueDate)}</strong></div></div>
-          <div style="text-align:right;"><span class="pill ${a.st.cls}">${esc(a.st.label)}</span><div><button type="button" class="btn btn-primary btn-xs" style="margin-top:4px;" onclick="closeMajorAlertModal(); selectedExpTruckId='${esc(a.m.truckId)}'; switchTab('expenses');">Open Truck →</button></div></div>
-        </div>`).join('') : `<p style="text-align:center; padding:18px; color:var(--green); font-weight:700;">No overdue or due-soon (&le; 7 days) major maintenance items!</p>`;
+      if (!alerts.length) {
+        body.innerHTML = `<p style="text-align:center; padding:18px; color:var(--green); font-weight:700;">No overdue or due-soon (&le; 30 days) major maintenance items!</p>`;
+      } else {
+        const grouped = {};
+        alerts.forEach(a => {
+          const key = a.m.truckId || 'unknown';
+          if (!grouped[key]) grouped[key] = { truck: a.t, truckId: key, items: [] };
+          grouped[key].items.push(a);
+        });
+        body.innerHTML = Object.values(grouped).map(g => `
+          <div style="border:1px solid var(--border); border-radius:10px; padding:10px 12px; margin-bottom:10px; background:var(--surface-alt);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+              <div>
+                <strong style="font-size:14.5px;">${esc(g.truck ? g.truck.regNo : 'Unknown Truck')}</strong>
+                <span class="pill pill-gray" style="margin-left:6px;">${g.items.length} Alert${g.items.length === 1 ? '' : 's'}</span>
+              </div>
+              <button type="button" class="btn btn-primary btn-xs" onclick="closeMajorAlertModal(); selectedExpTruckId='${esc(g.truckId)}'; switchTab('expenses');">Open Truck →</button>
+            </div>
+            ${g.items.map(a => `
+              <div style="border:1px solid ${a.st.state === 'overdue' ? 'var(--red-border)' : 'var(--amber-border)'}; background:${a.st.state === 'overdue' ? 'var(--red-soft)' : 'var(--amber-soft)'}; border-radius:8px; padding:8px 10px; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <div>
+                  <strong>${esc(a.m.item)}</strong>
+                  <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">
+                    Changed: ${fmtDate(a.m.lastDate)} • Next Due: <strong>${fmtDate(a.m.nextDueDate)}</strong>${num(a.m.odometer) > 0 ? ` • KM: <strong>${num(a.m.odometer).toLocaleString('en-IN')}</strong>` : ''}
+                  </div>
+                </div>
+                <span class="pill ${a.st.cls}">${esc(a.st.label)}</span>
+              </div>
+            `).join('')}
+          </div>
+        `).join('');
+      }
       document.getElementById('majorAlertModal').classList.remove('hidden');
     }
     function closeMajorAlertModal() { document.getElementById('majorAlertModal').classList.add('hidden'); }
@@ -1961,9 +2098,9 @@
           <div class="kpi-sub">${dlExpCount + dlSoonCount > 0 ? 'Drivers with DL expired or expiring within 30 days' : 'All saved driver licences active'}</div>
         </button>
         <button type="button" class="kpi-card kpi-btn ${mmAlertCls}" onclick="openMajorAlertModal()">
-          <div class="kpi-label" style="color:${mmOverdue > 0 ? 'var(--red)' : (mmSoon > 0 ? 'var(--amber)' : 'var(--green)')};">Major Maintenance Due — Tap →</div>
-          <div class="kpi-val tabular ${mmOverdue > 0 ? 'c-red blink-pending' : (mmSoon > 0 ? 'c-amber' : 'c-green')}">${mmOverdue} Overdue • ${mmSoon} Due ≤7d</div>
-          <div class="kpi-sub">${mmOverdue + mmSoon > 0 ? 'Gear/Clutch/Engine oil, filters & due schedules' : 'All scheduled oil & filter intervals on track'}</div>
+          <div class="kpi-label" style="color:${mmOverdue > 0 ? 'var(--red)' : (mmSoon > 0 ? 'var(--amber)' : 'var(--green)')};">Major Maintenance Due (≤ 30d) — Tap →</div>
+          <div class="kpi-val tabular ${mmOverdue > 0 ? 'c-red blink-pending' : (mmSoon > 0 ? 'c-amber' : 'c-green')}">${mmOverdue} Overdue • ${mmSoon} Due ≤30d</div>
+          <div class="kpi-sub">${mmOverdue + mmSoon > 0 ? 'Per-truck Gear/Clutch/Engine oil & filter due alerts' : 'All scheduled oil & filter intervals on track'}</div>
         </button>
         <button type="button" class="kpi-card kpi-btn ${hasP ? 'has-pending' : 'no-pending'}" onclick="openPendingModal()">
           <div class="kpi-label" style="color:${hasP ? 'var(--red)' : 'var(--green)'};">Pending Balance — Tap to view trucks →</div>
@@ -2001,10 +2138,61 @@
     }
     function onPodFileChange(i, inputEl) {
       const file = inputEl && inputEl.files && inputEl.files[0];
-      const leg = draft.legs[i]; if (!leg) return;
-      leg.podFileName = file ? file.name : '';
-      const lbl = document.getElementById('podName_' + i);
-      if (lbl) lbl.textContent = leg.podFileName ? `Attached: ${leg.podFileName}` : 'no file selected';
+      const leg = draft.legs[i];
+      if (!leg || !file) return;
+      leg.podFileName = file.name;
+      if (file.type && file.type.startsWith('image/')) {
+        compressImageFile(file, 1000, 1000, 0.72, (compressedUrl) => {
+          leg.podFileData = compressedUrl;
+          renderLegs();
+          toast('POD image uploaded');
+        });
+      } else {
+        const reader = new FileReader();
+        reader.onload = function (ev) {
+          leg.podFileData = ev.target.result || '';
+          renderLegs();
+          toast('POD file uploaded');
+        };
+        reader.onerror = function () {
+          toast('Could not read POD file');
+        };
+        reader.readAsDataURL(file);
+      }
+    }
+    function removePodFile(i) {
+      const leg = draft.legs[i];
+      if (!leg) return;
+      leg.podFileName = '';
+      leg.podFileData = '';
+      renderLegs();
+      toast('POD removed');
+    }
+    function openPodViewer(dataUrl, fileName) {
+      if (!dataUrl) { toast('No POD file uploaded'); return; }
+      const title = fileName || 'POD Document';
+      if (dataUrl.startsWith('data:application/pdf') || String(fileName || '').toLowerCase().endsWith('.pdf')) {
+        try {
+          const parts = dataUrl.split(',');
+          const byteStr = atob(parts[1]);
+          const ab = new ArrayBuffer(byteStr.length);
+          const ia = new Uint8Array(ab);
+          for (let j = 0; j < byteStr.length; j++) ia[j] = byteStr.charCodeAt(j);
+          const blob = new Blob([ab], { type: 'application/pdf' });
+          const blobUrl = URL.createObjectURL(blob);
+          window.open(blobUrl, '_blank');
+        } catch (err) {
+          window.open(dataUrl, '_blank');
+        }
+      } else {
+        openImageZoom(dataUrl, title);
+      }
+    }
+    function viewRoundLegPod(roundId, legIndex) {
+      const r = rounds.find(x => x.id === roundId);
+      const leg = r && r.legs && r.legs[legIndex];
+      if (!leg || !leg.podFileData) { toast('No POD attached'); return; }
+      openPodViewer(leg.podFileData, leg.podFileName || `POD_${r.tripNo}_Leg${legIndex + 1}`);
     }
     function addAdv(i) { draft.legs[i].advances.push({ date: today(), mode: 'Account', amount: '' }); renderLegs(); updateSummary(); }
     function remAdv(i, ai) { draft.legs[i].advances.splice(ai, 1); renderLegs(); updateSummary(); }
@@ -2101,11 +2289,17 @@
                   <div class="field"><label>Settlement Status</label><select onchange="updLeg(${i},'settlementStatus',this.value)"><option value="Pending" ${leg.settlementStatus === 'Pending' ? 'selected' : ''}>Pending</option><option value="Settled" ${leg.settlementStatus === 'Settled' ? 'selected' : ''}>Settled</option></select></div>
                 </div>
                 <div class="pod-box">
-                  <div style="font-size:12px; font-weight:700; color:#334155;">POD / Receiving Upload (File Name Reference)</div>
-                  <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:4px;">
+                  <div style="font-size:12px; font-weight:700; color:#334155;">POD / Receiving Upload (Image or PDF)</div>
+                  <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:6px;">
                     <input type="file" accept="image/*,.pdf" onchange="onPodFileChange(${i}, this)" style="font-size:12px;" />
                     <span id="podName_${i}" class="hint">${esc(leg.podFileName || 'no file selected')}</span>
                   </div>
+                  ${leg.podFileData ? `
+                  <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-top:8px;">
+                    <button type="button" class="btn btn-blue-soft btn-xs" onclick="openPodViewer(draft.legs[${i}].podFileData, draft.legs[${i}].podFileName)">View POD</button>
+                    <button type="button" class="btn btn-danger-soft btn-xs" onclick="removePodFile(${i})">Remove</button>
+                  </div>` : ''}
+                </div>
                 </div>
               </div>
             </div>
@@ -2311,7 +2505,7 @@
             </div>
           </div>
           ${expOpen ? `<div class="details-panel">
-            ${(r.legs || []).map((leg, li) => { const ls = calcLeg(leg); return `<div class="detail-leg"><strong>Leg ${li + 1}: ${esc(leg.from || '—')} → ${esc(leg.to || '—')}</strong><div class="c-muted">${esc(leg.material)} • ${esc(leg.weight || 0)} MT × ₹${esc(leg.rate || 0)} = <strong>${fmt(ls.freight)}</strong></div><div class="tabular">Adv: ${fmt(ls.advTotal)} | Exp: ${fmt(ls.totalExp)} | Recv: ${fmt(ls.actualBalance)} | Pending: <strong>${fmt(ls.pendingBalance)}</strong></div>${leg.podFileName ? `<div class="hint" style="margin-top:2px;">POD Attachment: ${esc(leg.podFileName)}</div>` : ''}</div>`; }).join('')}
+            ${(r.legs || []).map((leg, li) => { const ls = calcLeg(leg); return `<div class="detail-leg"><strong>Leg ${li + 1}: ${esc(leg.from || '—')} → ${esc(leg.to || '—')}</strong><div class="c-muted">${esc(leg.material)} • ${esc(leg.weight || 0)} MT × ₹${esc(leg.rate || 0)} = <strong>${fmt(ls.freight)}</strong></div><div class="tabular">Adv: ${fmt(ls.advTotal)} | Exp: ${fmt(ls.totalExp)} | Recv: ${fmt(ls.actualBalance)} | Pending: <strong>${fmt(ls.pendingBalance)}</strong></div>${(leg.podFileName || leg.podFileData) ? `<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:4px;"><span class="hint">POD Attachment: ${esc(leg.podFileName || 'Uploaded POD')}</span>${leg.podFileData ? `<button type="button" class="btn btn-blue-soft btn-xs" onclick="viewRoundLegPod('${esc(r.id)}', ${li})">View POD</button>` : ''}</div>` : ''}</div>`; }).join('')}
             <div style="font-weight:700; margin-top:6px;">Diesel Log:</div>
             ${(r.dieselEntries || []).map(d => `<div class="tabular">• ${fmtDate(d.date)}: ${num(d.liters)} L — ${fmt(d.amount)}</div>`).join('')}
             <div class="tabular" style="margin-top:4px;">Toll: <strong>${fmt(r.toll)}</strong></div>
@@ -2908,7 +3102,7 @@
 
         if (data && data.payload) {
           const p = data.payload;
-          if (Array.isArray(p.trucks) && p.trucks.length) trucks = p.trucks;
+          if (Array.isArray(p.trucks)) trucks = p.trucks;
           if (Array.isArray(p.rounds)) rounds = p.rounds;
           if (Array.isArray(p.truckExpenses)) truckExpenses = p.truckExpenses;
           if (Array.isArray(p.majorMaint)) majorMaint = p.majorMaint;
@@ -2917,6 +3111,10 @@
           originalSaveData();
           updateTruckCounts();
           if (typeof renderDashboard === 'function') renderDashboard();
+          if (typeof renderLedger === 'function') renderLedger();
+          if (typeof renderExpenses === 'function') renderExpenses();
+          if (typeof renderSalary === 'function') renderSalary();
+          if (typeof renderTrucks === 'function') renderTrucks();
           toast('क्लाउड डेटा सिंक हो गया');
         }
       } catch (e) {
