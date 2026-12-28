@@ -55,25 +55,6 @@
     }
     .blink-pending { animation: blinkRed 1.15s ease-in-out infinite; }
 
-    @keyframes pulseDot {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.5; transform: scale(0.85); }
-    }
-    .sync-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--green);
-      display: inline-block;
-    }
-    .sync-dot.syncing {
-      background: var(--amber);
-      animation: pulseDot 0.9s ease-in-out infinite;
-    }
-    .sync-dot.offline {
-      background: var(--red);
-    }
-
     /* Header */
     .header {
       background: var(--surface);
@@ -94,7 +75,7 @@
     }
     .brand h1 { font-size: 18px; font-weight: 800; color: var(--text); letter-spacing: -0.02em; }
     .brand p { font-size: 12px; color: var(--text-muted); }
-    .header-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
     /* Tabs */
     .tabs-bar {
@@ -570,6 +551,7 @@
       color: var(--text-muted); background: #fff; border-top: 1px solid var(--border);
     }
   </style>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
 
@@ -581,11 +563,8 @@
         <p>Fleet, Trip Ledger, Driver Salary &amp; Document Expiry Manager</p>
       </div>
       <div class="header-actions">
-        <span id="cloudSyncBadge" class="pill pill-green" title="Cloud & Local Sync Status">
-          <span id="cloudSyncDot" class="sync-dot"></span>
-          <span id="cloudSyncText">Synced (Local)</span>
-        </span>
-        <button type="button" id="syncNowBtn" class="btn btn-green-soft btn-sm" onclick="handleSyncNow()">↻ Sync Now</button>
+        <span id="cloudSyncBadge" class="pill pill-gray" style="align-self:center; font-size:11.5px; padding:5px 10px;">Cloud: Checking...</span>
+        <button type="button" class="btn btn-green-soft btn-sm" onclick="loadFromCloud(true)">Sync Now</button>
         <button type="button" class="btn btn-primary" onclick="openNewRound()">+ New Round</button>
         <button type="button" class="btn btn-outline" onclick="exportCSV()">Export CSV</button>
         <button type="button" class="btn btn-blue-soft" onclick="backupJSON()">Backup JSON</button>
@@ -1280,7 +1259,6 @@
     const TRUCK_EXP_KEY = 'cts_truck_expenses_v1';
     const MAJOR_MAINT_KEY = 'cts_major_maint_v1';
     const DRIVER_SAL_KEY = 'cts_driver_salary_v1';
-    const LAST_SYNC_KEY = 'cts_last_sync_at_v1';
 
     const MATERIALS = [
       'Pipe', 'Iron Ore', 'Wire Bundle', 'TMT', 'Pellet', 'Brick',
@@ -1557,43 +1535,6 @@
       document.body.removeChild(ta);
     }
 
-    // Cloud Sync Status Badge & Sync Now (Local-safe, zero blocked external URLs)
-    function setCloudSyncStatus(state, label) {
-      const badge = document.getElementById('cloudSyncBadge');
-      const dot = document.getElementById('cloudSyncDot');
-      const txt = document.getElementById('cloudSyncText');
-      if (!badge || !dot || !txt) return;
-      badge.className = 'pill ' + (state === 'syncing' ? 'pill-amber' : (state === 'offline' ? 'pill-red' : 'pill-green'));
-      dot.className = 'sync-dot' + (state === 'syncing' ? ' syncing' : (state === 'offline' ? ' offline' : ''));
-      txt.textContent = label;
-    }
-
-    function handleSyncNow() {
-      const btn = document.getElementById('syncNowBtn');
-      if (btn) { btn.disabled = true; btn.textContent = 'Syncing...'; }
-      setCloudSyncStatus('syncing', 'Syncing...');
-      setTimeout(() => {
-        try {
-          saveData();
-          const nowTime = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-          localStorage.setItem(LAST_SYNC_KEY, nowTime);
-          updateTruckCounts();
-          renderDashboard();
-          renderLedger();
-          renderExpenses();
-          renderSalary();
-          renderTrucks();
-          setCloudSyncStatus('ok', `Synced ${nowTime}`);
-          toast(`Data synced locally (${nowTime})`);
-        } catch (err) {
-          setCloudSyncStatus('offline', 'Sync Failed');
-          toast('Sync failed — check storage');
-        } finally {
-          if (btn) { btn.disabled = false; btn.textContent = '↻ Sync Now'; }
-        }
-      }, 350);
-    }
-
     // Storage
     function safeRead(key, fallback) {
       try {
@@ -1612,11 +1553,7 @@
         localStorage.setItem(TRUCK_EXP_KEY, JSON.stringify(truckExpenses));
         localStorage.setItem(MAJOR_MAINT_KEY, JSON.stringify(majorMaint));
         localStorage.setItem(DRIVER_SAL_KEY, JSON.stringify(driverSalary));
-        const nowTime = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-        localStorage.setItem(LAST_SYNC_KEY, nowTime);
-        setCloudSyncStatus('ok', `Synced ${nowTime}`);
       } catch (e) {
-        setCloudSyncStatus('offline', 'Storage Full');
         toast('Storage full! Try removing large photos or use Backup JSON.');
       }
     }
@@ -2364,6 +2301,7 @@
                     <button type="button" class="btn btn-blue-soft btn-xs" onclick="openPodViewer(draft.legs[${i}].podFileData, draft.legs[${i}].podFileName)">View POD</button>
                     <button type="button" class="btn btn-danger-soft btn-xs" onclick="removePodFile(${i})">Remove</button>
                   </div>` : ''}
+                </div>
                 </div>
               </div>
             </div>
@@ -3147,14 +3085,171 @@
     function exportCSV() { exportAllRoundsExcel(); }
 
     window.addEventListener('DOMContentLoaded', () => {
+      try { loadData(); updateTruckCounts(); draft = newDraft(); renderDashboard(); }
+      catch (err) { toast('Loaded with defaults'); }
+    });
+  </script>
+      <script>
+    const SUPABASE_URL = 'https://ajwkefuajvejjmsmdama.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_q6Bi0_PIbc2WRmXhGpkXvQ_2EjM1KXN';
+    const sbClient = (window.supabase && window.supabase.createClient)
+      ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
+      : null;
+
+    let cloudSyncInProgress = false;
+    let isApplyingCloudData = false;
+    let lastCloudUpdatedAt = '';
+    let pushDebounceTimer = null;
+
+    function setCloudBadge(text, cls) {
+      const el = document.getElementById('cloudSyncBadge');
+      if (!el) return;
+      el.textContent = text;
+      el.className = 'pill ' + cls;
+    }
+
+    function applyCloudPayload(p, updatedAt) {
+      isApplyingCloudData = true;
       try {
-        loadData();
+        if (Array.isArray(p.trucks)) trucks = p.trucks;
+        if (Array.isArray(p.rounds)) rounds = p.rounds;
+        if (Array.isArray(p.truckExpenses)) truckExpenses = p.truckExpenses;
+        if (Array.isArray(p.majorMaint)) majorMaint = p.majorMaint;
+        if (Array.isArray(p.driverSalary)) driverSalary = p.driverSalary;
+        if (updatedAt) lastCloudUpdatedAt = updatedAt;
+
+        originalSaveData();
         updateTruckCounts();
-        draft = newDraft();
-        renderDashboard();
-      } catch (err) {
-        toast('Loaded with defaults');
+        if (typeof renderDashboard === 'function') renderDashboard();
+        if (typeof renderLedger === 'function') renderLedger();
+        if (typeof renderExpenses === 'function') renderExpenses();
+        if (typeof renderSalary === 'function') renderSalary();
+        if (typeof renderTrucks === 'function') renderTrucks();
+      } finally {
+        isApplyingCloudData = false;
       }
+    }
+
+    async function loadFromCloud(showMsg = false, silent = false) {
+      if (!sbClient) {
+        setCloudBadge('Cloud: SDK Missing', 'pill-red');
+        if (showMsg) toast('Supabase load nahi hua — internet check karein');
+        return;
+      }
+      if (cloudSyncInProgress) return;
+      cloudSyncInProgress = true;
+      if (!silent) setCloudBadge('Cloud: Syncing...', 'pill-amber');
+
+      try {
+        const { data, error } = await sbClient
+          .from('cts_app_state')
+          .select('payload, updated_at')
+          .eq('id', 'main_state')
+          .maybeSingle();
+
+        if (error) {
+          console.error('Cloud load error:', error);
+          setCloudBadge('Cloud: Load Error', 'pill-red');
+          if (showMsg) toast('Cloud Load Error: ' + error.message);
+          return;
+        }
+
+        if (data && data.payload) {
+          const isNewer = !lastCloudUpdatedAt || (data.updated_at && data.updated_at !== lastCloudUpdatedAt);
+          if (isNewer || showMsg) {
+            applyCloudPayload(data.payload, data.updated_at || '');
+            if (showMsg) toast('Cloud se data sync ho gaya ✅');
+          }
+          setCloudBadge('Cloud: Synced ✅', 'pill-green');
+        } else {
+          await pushToCloud(showMsg);
+        }
+      } catch (e) {
+        console.error('Cloud load exception:', e);
+        setCloudBadge('Cloud: Offline', 'pill-red');
+        if (showMsg) toast('Sync fail: Network ya Supabase error');
+      } finally {
+        cloudSyncInProgress = false;
+      }
+    }
+
+    async function pushToCloud(showMsg = false) {
+      if (!sbClient) {
+        setCloudBadge('Cloud: SDK Missing', 'pill-red');
+        return;
+      }
+      if (isApplyingCloudData) return;
+
+      setCloudBadge('Cloud: Saving...', 'pill-amber');
+      try {
+        const nowIso = new Date().toISOString();
+        const payload = { trucks, rounds, truckExpenses, majorMaint, driverSalary };
+        const { error } = await sbClient
+          .from('cts_app_state')
+          .upsert({
+            id: 'main_state',
+            payload: payload,
+            updated_at: nowIso
+          });
+
+        if (error) {
+          console.error('Cloud save error:', error);
+          setCloudBadge('Cloud: Save Error', 'pill-red');
+          toast('Save Error (Cloud): ' + error.message);
+        } else {
+          lastCloudUpdatedAt = nowIso;
+          setCloudBadge('Cloud: Synced ✅', 'pill-green');
+          if (showMsg) toast('Cloud pe save ho gaya ✅');
+        }
+      } catch (e) {
+        console.error('Cloud save exception:', e);
+        setCloudBadge('Cloud: Offline', 'pill-red');
+        if (showMsg) toast('Cloud save fail: Internet check karein');
+      }
+    }
+
+    const originalSaveData = saveData;
+    saveData = function () {
+      originalSaveData();
+      if (!isApplyingCloudData) {
+        clearTimeout(pushDebounceTimer);
+        pushDebounceTimer = setTimeout(() => pushToCloud(false), 250);
+      }
+    };
+
+    // Instant auto-sync when switching back to the app on either phone
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        loadFromCloud(false, true);
+      }
+    });
+
+    // Background polling every 25 seconds so both phones always stay identical
+    setInterval(() => {
+      if (document.visibilityState === 'visible' && !isApplyingCloudData && !cloudSyncInProgress) {
+        loadFromCloud(false, true);
+      }
+    }, 25000);
+
+    // Optional Realtime listener (works automatically if Supabase Realtime is on)
+    try {
+      if (sbClient && sbClient.channel) {
+        sbClient
+          .channel('cts_main_state_sync')
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'cts_app_state', filter: 'id=eq.main_state' }, (payload) => {
+            if (payload && payload.new && payload.new.payload && payload.new.updated_at !== lastCloudUpdatedAt) {
+              applyCloudPayload(payload.new.payload, payload.new.updated_at);
+              setCloudBadge('Cloud: Live ✅', 'pill-green');
+            }
+          })
+          .subscribe();
+      }
+    } catch (e) {
+      console.warn('Realtime unavailable, polling active:', e);
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      setTimeout(() => loadFromCloud(false, false), 300);
     });
   </script>
 </body>
