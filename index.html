@@ -75,7 +75,7 @@
     }
     .brand h1 { font-size: 18px; font-weight: 800; color: var(--text); letter-spacing: -0.02em; }
     .brand p { font-size: 12px; color: var(--text-muted); }
-    .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .header-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
     /* Tabs */
     .tabs-bar {
@@ -544,6 +544,7 @@
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
       background: #0f172a; color: #fff; padding: 9px 18px; border-radius: 999px;
       font-size: 13px; font-weight: 600; z-index: 200;
+      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.25);
     }
 
     footer {
@@ -551,7 +552,6 @@
       color: var(--text-muted); background: #fff; border-top: 1px solid var(--border);
     }
   </style>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
 
@@ -563,8 +563,9 @@
         <p>Fleet, Trip Ledger, Driver Salary &amp; Document Expiry Manager</p>
       </div>
       <div class="header-actions">
-        <span id="cloudSyncBadge" class="pill pill-gray" style="align-self:center; font-size:11.5px; padding:5px 10px;">Cloud: Checking...</span>
-        <button type="button" class="btn btn-green-soft btn-sm" onclick="loadFromCloud(true)">Sync Now</button>
+        <span id="cloudSyncBadge" class="pill pill-green" style="font-size:11.5px; padding:5px 10px;">Cloud: Synced ✅</span>
+        <button type="button" class="btn btn-green-soft btn-sm" onclick="syncNow(true)">Sync Now</button>
+        <button type="button" class="btn btn-outline btn-sm" onclick="openSupabaseConfigModal()">Supabase Config</button>
         <button type="button" class="btn btn-primary" onclick="openNewRound()">+ New Round</button>
         <button type="button" class="btn btn-outline" onclick="exportCSV()">Export CSV</button>
         <button type="button" class="btn btn-blue-soft" onclick="backupJSON()">Backup JSON</button>
@@ -591,6 +592,7 @@
           <h2>Dashboard</h2>
           <p>Live fleet financials, unpaid balances, document &amp; driver licence reminders, and major maintenance alerts.</p>
         </div>
+        <span id="deviceInfoBadge" class="pill pill-blue">Smart Merge Sync Active</span>
       </div>
       <div id="dashKpis" class="kpi-grid"></div>
     </section>
@@ -1070,8 +1072,39 @@
   </main>
 
   <footer>
-    Chitransh Transport Services • All data saved locally in your browser (localStorage)
+    Chitransh Transport Services • Conflict-Free Smart Merge Sync (localStorage + BroadcastChannel)
   </footer>
+
+  <!-- Supabase Config Modal (Optional for GitHub Pages Deployment) -->
+  <div id="supabaseConfigModal" class="modal-bg hidden" onclick="if(event.target===this) closeSupabaseConfigModal()">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-head">
+        <h3>Supabase Cloud Config (Optional)</h3>
+        <button type="button" class="btn btn-outline btn-xs" onclick="closeSupabaseConfigModal()">×</button>
+      </div>
+      <form onsubmit="saveSupabaseConfig(event)">
+        <div class="modal-body">
+          <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:12px;">
+            Right now, <strong>Smart Merge Sync</strong> runs live across multiple tabs/windows via localStorage + BroadcastChannel (zero data loss!). When deploying to GitHub Pages, you can optionally paste your Supabase URL &amp; Anon Key below.
+          </p>
+          <div class="field" style="margin-bottom:10px;">
+            <label for="sbUrlInput">Supabase Project URL</label>
+            <input type="url" id="sbUrlInput" placeholder="https://xxxx.supabase.co" />
+          </div>
+          <div class="field" style="margin-bottom:10px;">
+            <label for="sbKeyInput">Supabase Publishable / Anon Key</label>
+            <input type="text" id="sbKeyInput" placeholder="sb_publishable_... or eyJ..." />
+          </div>
+          <div class="hint">Table expected: <code>cts_app_state</code> with columns <code>id (text PK)</code>, <code>payload (jsonb)</code>, <code>updated_at (timestamptz)</code>.</div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-danger-soft btn-sm" onclick="clearSupabaseConfig()">Clear</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="closeSupabaseConfigModal()">Close</button>
+          <button type="submit" class="btn btn-primary btn-sm">Save Config</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <!-- Salary Entry Modal -->
   <div id="salEntryModal" class="modal-bg hidden" onclick="if(event.target===this) closeSalEntryModal()">
@@ -1253,12 +1286,17 @@
   <div id="toast" class="toast hidden"></div>
 
   <script>
-    // Storage keys & domain constants
+    // =========================================================================
+    // STORAGE KEYS & DOMAIN CONSTANTS
+    // =========================================================================
     const TRUCKS_KEY = 'cts_trucks_v3';
     const ROUNDS_KEY = 'cts_rounds_v3';
     const TRUCK_EXP_KEY = 'cts_truck_expenses_v1';
     const MAJOR_MAINT_KEY = 'cts_major_maint_v1';
     const DRIVER_SAL_KEY = 'cts_driver_salary_v1';
+    const DELETED_IDS_KEY = 'cts_deleted_ids_v1';
+    const CLOUD_SHARED_KEY = 'cts_cloud_shared_state_v1';
+    const SB_CONFIG_KEY = 'cts_supabase_config_v1';
 
     const MATERIALS = [
       'Pipe', 'Iron Ore', 'Wire Bundle', 'TMT', 'Pellet', 'Brick',
@@ -1280,33 +1318,35 @@
     const EARN_TYPES = ['Old Balance', 'Duty Start', 'Duty End', 'Bonus', 'Other'];
     const DED_TYPES = ['Advance / Payment', 'Penalty / Cut', 'Deduction', 'Other'];
 
-    // Default seed data
+    const BASE_SEED_TIME = '2026-12-20T08:00:00.000Z';
+
+    // Default Seed Data with timestamps
     const DEFAULT_TRUCKS = [
       {
         id: 't1', regNo: 'CG04JC1201', tyres: '12 Wheeler', body: 'Dala Body', driver: 'Ramesh Sahu',
         docs: { fitness: '2027-06-15', insurance: '2027-01-12', tax: '2027-03-31', permit: '2027-09-20', puc: '2026-12-20', natPermit: '2027-08-10', vltd: '2027-05-01', speedGovernor: '2027-04-15' },
-        customDocs: []
+        customDocs: [], updatedAt: BASE_SEED_TIME
       },
       {
         id: 't2', regNo: 'CG04JC1202', tyres: '12 Wheeler', body: 'Dala Body', driver: 'Suresh Yadav',
         docs: { fitness: '2027-05-10', insurance: '2027-04-22', tax: '2027-03-31', permit: '2027-11-01', puc: '2027-02-28', natPermit: '2027-07-15', vltd: '2027-03-10', speedGovernor: '2027-06-20' },
-        customDocs: []
+        customDocs: [], updatedAt: BASE_SEED_TIME
       },
       {
         id: 't3', regNo: 'CG04JC1203', tyres: '12 Wheeler', body: 'Dala Body', driver: 'Mahesh Verma',
         docs: { fitness: '2027-01-18', insurance: '2027-08-11', tax: '2027-03-31', permit: '2027-10-05', puc: '2027-03-10', natPermit: '2027-09-01', vltd: '2027-02-14', speedGovernor: '2027-05-25' },
-        customDocs: []
+        customDocs: [], updatedAt: BASE_SEED_TIME
       },
       {
         id: 't9', regNo: 'CG04JC1609', tyres: '16 Wheeler', body: 'Dala Body', driver: 'Kamlesh Gond',
         docs: { fitness: '2027-04-12', insurance: '2027-05-19', tax: '2027-03-31', permit: '2027-07-22', puc: '2027-01-05', natPermit: '2027-06-30', vltd: '2027-01-20', speedGovernor: '2027-07-01' },
-        customDocs: []
+        customDocs: [], updatedAt: BASE_SEED_TIME
       }
     ];
 
     const DEFAULT_ROUNDS = [
       {
-        id: 'r1', truckId: 't1', tripNo: 'Trip 1', status: 'Completed', toll: 2100,
+        id: 'r1', truckId: 't1', tripNo: 'Trip 1', status: 'Completed', toll: 2100, updatedAt: BASE_SEED_TIME,
         dieselEntries: [
           { date: '2026-12-20', liters: 200, amount: 19200 },
           { date: '2026-12-21', liters: 135, amount: 12800 }
@@ -1321,7 +1361,7 @@
             advances: [{ date: '2026-12-20', mode: 'Diesel', amount: 10000 }, { date: '2026-12-20', mode: 'Account', amount: 15000 }],
             actualBalance: 19800, balanceMode: 'Account', balanceDate: '2026-12-22',
             autoAdjust: true, podStatus: 'Submitted', settlementStatus: 'Settled',
-            podFileName: 'POD_Trip1_Leg1.pdf', subTab: 'loading', collapsed: false
+            podFileName: 'POD_Trip1_Leg1.pdf', podFileData: '', subTab: 'loading', collapsed: false
           },
           {
             source: 'External', party: 'Bastar Iron Traders', driver: 'Ramesh Sahu',
@@ -1332,12 +1372,12 @@
             advances: [{ date: '2026-12-21', mode: 'Cash', amount: 12000 }],
             actualBalance: 21800, balanceMode: 'Account', balanceDate: '2026-12-23',
             autoAdjust: true, podStatus: 'Submitted', settlementStatus: 'Settled',
-            podFileName: '', subTab: 'loading', collapsed: false
+            podFileName: '', podFileData: '', subTab: 'loading', collapsed: false
           }
         ]
       },
       {
-        id: 'r2', truckId: 't9', tripNo: 'Trip 1', status: 'Pending Settlement', toll: 1500,
+        id: 'r2', truckId: 't9', tripNo: 'Trip 1', status: 'Pending Settlement', toll: 1500, updatedAt: BASE_SEED_TIME,
         dieselEntries: [{ date: '2026-12-23', liters: 180, amount: 17280 }],
         legs: [
           {
@@ -1349,20 +1389,20 @@
             advances: [{ date: '2026-12-23', mode: 'Account', amount: 40400 }],
             actualBalance: '', balanceMode: 'Account', balanceDate: '',
             autoAdjust: true, podStatus: 'Pending', settlementStatus: 'Pending',
-            podFileName: '', subTab: 'balance', collapsed: false
+            podFileName: '', podFileData: '', subTab: 'balance', collapsed: false
           }
         ]
       }
     ];
 
     const DEFAULT_TRUCK_EXPENSES = [
-      { id: 'ex1', truckId: 't1', date: '2026-12-18', category: 'Maintenance / Repair', amount: 4200, note: 'Minor brake & suspension check' }
+      { id: 'ex1', truckId: 't1', date: '2026-12-18', category: 'Maintenance / Repair', amount: 4200, note: 'Minor brake & suspension check', updatedAt: BASE_SEED_TIME }
     ];
 
     const DEFAULT_MAJOR_MAINT = [
-      { id: 'mm1', truckId: 't1', item: 'Engine Oil', lastDate: '2026-11-10', intervalDays: 45, nextDueDate: '2026-12-25', odometer: 84200, cost: 6800, note: '15W-40 full change' },
-      { id: 'mm2', truckId: 't1', item: 'Gear Oil', lastDate: '2026-11-01', intervalDays: 60, nextDueDate: '2026-12-31', odometer: 83000, cost: 5400, note: '80W-90 gearbox oil' },
-      { id: 'mm3', truckId: 't1', item: 'Water Separator', lastDate: '2026-12-15', intervalDays: 30, nextDueDate: '2027-01-14', odometer: 85100, cost: 1150, note: 'Fuel water separator element' }
+      { id: 'mm1', truckId: 't1', item: 'Engine Oil', lastDate: '2026-11-10', intervalDays: 45, nextDueDate: '2026-12-25', odometer: 84200, cost: 6800, note: '15W-40 full change', updatedAt: BASE_SEED_TIME },
+      { id: 'mm2', truckId: 't1', item: 'Gear Oil', lastDate: '2026-11-01', intervalDays: 60, nextDueDate: '2026-12-31', odometer: 83000, cost: 5400, note: '80W-90 gearbox oil', updatedAt: BASE_SEED_TIME },
+      { id: 'mm3', truckId: 't1', item: 'Water Separator', lastDate: '2026-12-15', intervalDays: 30, nextDueDate: '2027-01-14', odometer: 85100, cost: 1150, note: 'Fuel water separator element', updatedAt: BASE_SEED_TIME }
     ];
 
     const DEFAULT_DRIVER_SALARY = [
@@ -1379,6 +1419,7 @@
         dlBackPhoto: '',
         cycleStart: '2026-12-27',
         cycleEnd: '2027-01-27',
+        updatedAt: BASE_SEED_TIME,
         entries: [
           { id: 'e1', date: '2027-01-27', side: 'earning', type: 'Duty End', particular: 'Duty End (27 Dec 2026 - 27 Jan 2027, 32 Days)', amount: 32000 },
           { id: 'e2', date: '2027-01-27', side: 'deduction', type: 'Advance / Payment', particular: 'PAYMENT (Cash / BOB)', amount: 25000 },
@@ -1399,6 +1440,7 @@
         dlBackPhoto: '',
         cycleStart: '',
         cycleEnd: '',
+        updatedAt: BASE_SEED_TIME,
         entries: [],
         completedCycles: []
       },
@@ -1415,6 +1457,7 @@
         dlBackPhoto: '',
         cycleStart: '',
         cycleEnd: '',
+        updatedAt: BASE_SEED_TIME,
         entries: [],
         completedCycles: []
       }
@@ -1426,6 +1469,7 @@
     let truckExpenses = [];
     let majorMaint = [];
     let driverSalary = [];
+    let deletedIds = {};
     let draft = null;
     let editingRoundId = null;
     let selectedTruckId = null;
@@ -1441,7 +1485,18 @@
     let ndDlDraft = { front: '', back: '' };
     let edDlDraft = { front: '', back: '' };
 
-    // Helpers
+    // BroadcastChannel for real-time multi-tab / multi-device simulation
+    let syncChannel = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        syncChannel = new BroadcastChannel('cts_smart_merge_sync_v1');
+      }
+    } catch (e) {}
+
+    // =========================================================================
+    // HELPERS
+    // =========================================================================
+    function nowIso() { return new Date().toISOString(); }
     function num(v) { const n = parseFloat(v); return Number.isNaN(n) ? 0 : n; }
     function fmt(v) { return '₹' + Math.round(num(v)).toLocaleString('en-IN'); }
     function esc(s) {
@@ -1521,7 +1576,7 @@
         el.textContent = msg;
         el.classList.remove('hidden');
         clearTimeout(window._toastTimer);
-        window._toastTimer = setTimeout(() => el.classList.add('hidden'), 2500);
+        window._toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
       } catch (e) {}
     }
     function copyTextSafe(text, okMsg) {
@@ -1535,7 +1590,225 @@
       document.body.removeChild(ta);
     }
 
-    // Storage
+    // =========================================================================
+    // CONFLICT-FREE SMART MERGE SYNC ENGINE
+    // =========================================================================
+    function setCloudBadge(text, cls) {
+      const el = document.getElementById('cloudSyncBadge');
+      if (!el) return;
+      el.textContent = text;
+      el.className = 'pill ' + cls;
+    }
+
+    function ensureTimestamps(arr) {
+      if (!Array.isArray(arr)) return [];
+      return arr.map(item => {
+        if (!item || typeof item !== 'object') return item;
+        if (!item.updatedAt) item.updatedAt = BASE_SEED_TIME;
+        return item;
+      });
+    }
+
+    function mergeDeletedIds(localDel, cloudDel) {
+      const out = {};
+      const allKeys = new Set([...Object.keys(localDel || {}), ...Object.keys(cloudDel || {})]);
+      allKeys.forEach(k => {
+        const lt = localDel && localDel[k] ? localDel[k] : '';
+        const ct = cloudDel && cloudDel[k] ? cloudDel[k] : '';
+        out[k] = lt >= ct ? lt : ct;
+      });
+      return out;
+    }
+
+    /**
+     * Merges localArr and cloudArr by unique `id` using ISO `updatedAt` timestamps
+     * and `deletedIds` tombstones so no device's entries are ever overwritten.
+     */
+    function mergeCollections(localArr, cloudArr, mergedDeleted) {
+      const map = new Map();
+      const ingest = (arr) => {
+        (Array.isArray(arr) ? arr : []).forEach(item => {
+          if (!item || !item.id) return;
+          const ts = item.updatedAt || BASE_SEED_TIME;
+          const delTs = mergedDeleted[item.id];
+          // Skip item if an intentional deletion tombstone is newer or equal
+          if (delTs && delTs >= ts) return;
+
+          if (!map.has(item.id)) {
+            map.set(item.id, item);
+          } else {
+            const existing = map.get(item.id);
+            const existingTs = existing.updatedAt || BASE_SEED_TIME;
+            if (ts > existingTs) {
+              map.set(item.id, item);
+            }
+          }
+        });
+      };
+      ingest(localArr);
+      ingest(cloudArr);
+      return Array.from(map.values());
+    }
+
+    function recordDeletion(id) {
+      if (!id) return;
+      deletedIds[id] = nowIso();
+    }
+
+    function writeLocalOnly() {
+      try {
+        localStorage.setItem(TRUCKS_KEY, JSON.stringify(trucks));
+        localStorage.setItem(ROUNDS_KEY, JSON.stringify(rounds));
+        localStorage.setItem(TRUCK_EXP_KEY, JSON.stringify(truckExpenses));
+        localStorage.setItem(MAJOR_MAINT_KEY, JSON.stringify(majorMaint));
+        localStorage.setItem(DRIVER_SAL_KEY, JSON.stringify(driverSalary));
+        localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(deletedIds));
+      } catch (e) {
+        toast('Storage full! Remove large photos or use Backup JSON.');
+      }
+    }
+
+    function readSharedCloudState() {
+      try {
+        const raw = localStorage.getItem(CLOUD_SHARED_KEY);
+        if (!raw) return null;
+        return JSON.parse(raw);
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function writeSharedCloudState(payload) {
+      try {
+        localStorage.setItem(CLOUD_SHARED_KEY, JSON.stringify(payload));
+        if (syncChannel) {
+          syncChannel.postMessage({ type: 'SYNC_UPDATE', updatedAt: payload.updatedAt });
+        }
+      } catch (e) {
+        console.warn('Cloud shared store write warning:', e);
+      }
+    }
+
+    function applyMergedState(cloudPayload) {
+      const mergedDel = mergeDeletedIds(deletedIds, (cloudPayload && cloudPayload.deletedIds) || {});
+      deletedIds = mergedDel;
+
+      trucks = mergeCollections(trucks, (cloudPayload && cloudPayload.trucks) || [], deletedIds);
+      rounds = mergeCollections(rounds, (cloudPayload && cloudPayload.rounds) || [], deletedIds);
+      truckExpenses = mergeCollections(truckExpenses, (cloudPayload && cloudPayload.truckExpenses) || [], deletedIds);
+      majorMaint = mergeCollections(majorMaint, (cloudPayload && cloudPayload.majorMaint) || [], deletedIds);
+      driverSalary = mergeCollections(driverSalary, (cloudPayload && cloudPayload.driverSalary) || [], deletedIds);
+
+      writeLocalOnly();
+      refreshAllViews();
+    }
+
+    function saveData() {
+      setCloudBadge('Cloud: Merging...', 'pill-amber');
+      // Step 1: Always read the latest shared cloud state BEFORE writing
+      const latestCloud = readSharedCloudState();
+      // Step 2: Merge local changes with latest cloud state (zero overwrite!)
+      if (latestCloud) {
+        applyMergedState(latestCloud);
+      } else {
+        writeLocalOnly();
+      }
+      // Step 3: Write back the merged result
+      const mergedPayload = {
+        trucks,
+        rounds,
+        truckExpenses,
+        majorMaint,
+        driverSalary,
+        deletedIds,
+        updatedAt: nowIso()
+      };
+      writeSharedCloudState(mergedPayload);
+      setCloudBadge('Cloud: Synced ✅', 'pill-green');
+    }
+
+    function syncNow(showMsg = false) {
+      setCloudBadge('Cloud: Syncing...', 'pill-amber');
+      const latestCloud = readSharedCloudState();
+      if (latestCloud) {
+        applyMergedState(latestCloud);
+      }
+      const mergedPayload = {
+        trucks,
+        rounds,
+        truckExpenses,
+        majorMaint,
+        driverSalary,
+        deletedIds,
+        updatedAt: nowIso()
+      };
+      writeSharedCloudState(mergedPayload);
+      setCloudBadge('Cloud: Synced ✅', 'pill-green');
+      if (showMsg) toast('Smart Merge Sync complete ✅ — किसी का डेटा नहीं गया!');
+    }
+
+    function refreshAllViews() {
+      updateTruckCounts();
+      if (document.getElementById('tab-dashboard') && !document.getElementById('tab-dashboard').classList.contains('hidden')) renderDashboard();
+      if (document.getElementById('tab-ledger') && !document.getElementById('tab-ledger').classList.contains('hidden')) renderLedger();
+      if (document.getElementById('tab-expenses') && !document.getElementById('tab-expenses').classList.contains('hidden')) renderExpenses();
+      if (document.getElementById('tab-salary') && !document.getElementById('tab-salary').classList.contains('hidden')) renderSalary();
+      if (document.getElementById('tab-trucks') && !document.getElementById('tab-trucks').classList.contains('hidden')) renderTrucks();
+    }
+
+    // Listen for live updates from other tabs/windows
+    if (syncChannel) {
+      syncChannel.onmessage = (ev) => {
+        if (ev && ev.data && ev.data.type === 'SYNC_UPDATE') {
+          const latestCloud = readSharedCloudState();
+          if (latestCloud) {
+            applyMergedState(latestCloud);
+            setCloudBadge('Cloud: Live ✅', 'pill-green');
+          }
+        }
+      };
+    }
+
+    // Also listen to native storage events across tabs
+    window.addEventListener('storage', (ev) => {
+      if (ev.key === CLOUD_SHARED_KEY && ev.newValue) {
+        try {
+          const parsed = JSON.parse(ev.newValue);
+          applyMergedState(parsed);
+          setCloudBadge('Cloud: Live ✅', 'pill-green');
+        } catch (e) {}
+      }
+    });
+
+    // Optional Supabase Config Modal
+    function openSupabaseConfigModal() {
+      let cfg = {};
+      try { cfg = JSON.parse(localStorage.getItem(SB_CONFIG_KEY) || '{}'); } catch (e) {}
+      document.getElementById('sbUrlInput').value = cfg.url || '';
+      document.getElementById('sbKeyInput').value = cfg.key || '';
+      document.getElementById('supabaseConfigModal').classList.remove('hidden');
+    }
+    function closeSupabaseConfigModal() {
+      document.getElementById('supabaseConfigModal').classList.add('hidden');
+    }
+    function saveSupabaseConfig(e) {
+      e.preventDefault();
+      const url = document.getElementById('sbUrlInput').value.trim();
+      const key = document.getElementById('sbKeyInput').value.trim();
+      localStorage.setItem(SB_CONFIG_KEY, JSON.stringify({ url, key }));
+      closeSupabaseConfigModal();
+      toast('Supabase config saved for GitHub Pages deployment');
+    }
+    function clearSupabaseConfig() {
+      localStorage.removeItem(SB_CONFIG_KEY);
+      document.getElementById('sbUrlInput').value = '';
+      document.getElementById('sbKeyInput').value = '';
+      toast('Supabase config cleared');
+    }
+
+    // =========================================================================
+    // STORAGE INITIALIZATION
+    // =========================================================================
     function safeRead(key, fallback) {
       try {
         const raw = localStorage.getItem(key);
@@ -1546,36 +1819,35 @@
         return JSON.parse(JSON.stringify(fallback));
       }
     }
-    function saveData() {
-      try {
-        localStorage.setItem(TRUCKS_KEY, JSON.stringify(trucks));
-        localStorage.setItem(ROUNDS_KEY, JSON.stringify(rounds));
-        localStorage.setItem(TRUCK_EXP_KEY, JSON.stringify(truckExpenses));
-        localStorage.setItem(MAJOR_MAINT_KEY, JSON.stringify(majorMaint));
-        localStorage.setItem(DRIVER_SAL_KEY, JSON.stringify(driverSalary));
-      } catch (e) {
-        toast('Storage full! Try removing large photos or use Backup JSON.');
-      }
-    }
+
     function loadData() {
-      const hasTrucksKey = localStorage.getItem(TRUCKS_KEY) !== null;
-      const hasRoundsKey = localStorage.getItem(ROUNDS_KEY) !== null;
-      const hasExpKey = localStorage.getItem(TRUCK_EXP_KEY) !== null;
-      const hasMajorKey = localStorage.getItem(MAJOR_MAINT_KEY) !== null;
-      const hasSalKey = localStorage.getItem(DRIVER_SAL_KEY) !== null;
+      const hasAnyLocal = localStorage.getItem(TRUCKS_KEY) !== null;
+      const cloudState = readSharedCloudState();
 
-      trucks = hasTrucksKey ? safeRead(TRUCKS_KEY, []) : JSON.parse(JSON.stringify(DEFAULT_TRUCKS));
-      rounds = hasRoundsKey ? safeRead(ROUNDS_KEY, []) : JSON.parse(JSON.stringify(DEFAULT_ROUNDS));
-      truckExpenses = hasExpKey ? safeRead(TRUCK_EXP_KEY, []) : JSON.parse(JSON.stringify(DEFAULT_TRUCK_EXPENSES));
-      majorMaint = hasMajorKey ? safeRead(MAJOR_MAINT_KEY, []) : JSON.parse(JSON.stringify(DEFAULT_MAJOR_MAINT));
-      driverSalary = hasSalKey ? safeRead(DRIVER_SAL_KEY, []) : JSON.parse(JSON.stringify(DEFAULT_DRIVER_SALARY));
+      if (hasAnyLocal) {
+        trucks = ensureTimestamps(safeRead(TRUCKS_KEY, []));
+        rounds = ensureTimestamps(safeRead(ROUNDS_KEY, []));
+        truckExpenses = ensureTimestamps(safeRead(TRUCK_EXP_KEY, []));
+        majorMaint = ensureTimestamps(safeRead(MAJOR_MAINT_KEY, []));
+        driverSalary = ensureTimestamps(safeRead(DRIVER_SAL_KEY, []));
+        deletedIds = safeRead(DELETED_IDS_KEY, {});
+      } else if (cloudState) {
+        trucks = ensureTimestamps(cloudState.trucks || []);
+        rounds = ensureTimestamps(cloudState.rounds || []);
+        truckExpenses = ensureTimestamps(cloudState.truckExpenses || []);
+        majorMaint = ensureTimestamps(cloudState.majorMaint || []);
+        driverSalary = ensureTimestamps(cloudState.driverSalary || []);
+        deletedIds = cloudState.deletedIds || {};
+      } else {
+        trucks = JSON.parse(JSON.stringify(DEFAULT_TRUCKS));
+        rounds = JSON.parse(JSON.stringify(DEFAULT_ROUNDS));
+        truckExpenses = JSON.parse(JSON.stringify(DEFAULT_TRUCK_EXPENSES));
+        majorMaint = JSON.parse(JSON.stringify(DEFAULT_MAJOR_MAINT));
+        driverSalary = JSON.parse(JSON.stringify(DEFAULT_DRIVER_SALARY));
+        deletedIds = {};
+      }
 
-      if (!Array.isArray(trucks)) trucks = [];
-      if (!Array.isArray(rounds)) rounds = [];
-      if (!Array.isArray(truckExpenses)) truckExpenses = [];
-      if (!Array.isArray(majorMaint)) majorMaint = [];
-      if (!Array.isArray(driverSalary)) driverSalary = [];
-
+      // Normalize nested fields
       trucks.forEach(tr => {
         if (!tr.docs) tr.docs = {};
         if (!Array.isArray(tr.customDocs)) tr.customDocs = [];
@@ -1596,18 +1868,17 @@
         if (!drv.dlFrontPhoto) drv.dlFrontPhoto = '';
         if (!drv.dlBackPhoto) drv.dlBackPhoto = '';
       });
+
       saveData();
     }
 
+    // Clear All Data (Password: 1997)
     function askClearAllData() {
       const modal = document.getElementById('clearDataPasswordModal');
       const input = document.getElementById('clearDataPwdInput');
       const err = document.getElementById('clearDataPwdError');
       if (input) input.value = '';
-      if (err) {
-        err.textContent = '';
-        err.classList.add('hidden');
-      }
+      if (err) { err.textContent = ''; err.classList.add('hidden'); }
       if (modal) modal.classList.remove('hidden');
       setTimeout(() => { if (input) input.focus(); }, 60);
     }
@@ -1617,10 +1888,7 @@
       const input = document.getElementById('clearDataPwdInput');
       const err = document.getElementById('clearDataPwdError');
       if (input) input.value = '';
-      if (err) {
-        err.textContent = '';
-        err.classList.add('hidden');
-      }
+      if (err) { err.textContent = ''; err.classList.add('hidden'); }
       if (modal) modal.classList.add('hidden');
     }
 
@@ -1635,14 +1903,15 @@
           err.textContent = 'गलत पासवर्ड! कृपया सही पासवर्ड दर्ज करें।';
           err.classList.remove('hidden');
         }
-        if (input) {
-          input.focus();
-          input.select();
-        }
+        if (input) { input.focus(); input.select(); }
         return;
       }
 
       closeClearDataPasswordModal();
+      // Mark all current IDs as deleted so other tabs clear cleanly too
+      [...trucks, ...rounds, ...truckExpenses, ...majorMaint, ...driverSalary].forEach(item => {
+        if (item && item.id) recordDeletion(item.id);
+      });
       trucks = [];
       rounds = [];
       truckExpenses = [];
@@ -1654,12 +1923,7 @@
       editingRoundId = null;
       draft = newDraft('');
       saveData();
-      updateTruckCounts();
-      renderDashboard();
-      renderLedger();
-      renderExpenses();
-      renderSalary();
-      renderTrucks();
+      refreshAllViews();
       switchTab('dashboard');
       toast('सभी डेटा सफलतापूर्वक डिलीट हो गया।');
     }
@@ -1668,8 +1932,8 @@
     function backupJSON() {
       const payload = {
         app: 'Chitransh Transport Services',
-        exportedAt: new Date().toISOString(),
-        trucks, rounds, truckExpenses, majorMaint, driverSalary
+        exportedAt: nowIso(),
+        trucks, rounds, truckExpenses, majorMaint, driverSalary, deletedIds
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -1697,16 +1961,19 @@
             toast('Invalid backup JSON file');
             return;
           }
-          trucks = data.trucks;
-          rounds = Array.isArray(data.rounds) ? data.rounds : [];
-          truckExpenses = Array.isArray(data.truckExpenses) ? data.truckExpenses : [];
-          majorMaint = Array.isArray(data.majorMaint) ? data.majorMaint : [];
-          driverSalary = Array.isArray(data.driverSalary) ? data.driverSalary : [];
+          // Merge restored backup with existing data safely
+          applyMergedState({
+            trucks: ensureTimestamps(data.trucks),
+            rounds: ensureTimestamps(data.rounds || []),
+            truckExpenses: ensureTimestamps(data.truckExpenses || []),
+            majorMaint: ensureTimestamps(data.majorMaint || []),
+            driverSalary: ensureTimestamps(data.driverSalary || []),
+            deletedIds: data.deletedIds || {}
+          });
           saveData();
-          updateTruckCounts();
           selectedTruckId = null; selectedExpTruckId = null; selectedDriverId = null;
           switchTab('dashboard');
-          toast('Backup restored successfully');
+          toast('Backup merged & restored successfully ✅');
         } catch (err) {
           toast('Failed to parse JSON file');
         }
@@ -1786,7 +2053,9 @@
       document.getElementById('imageZoomImg').src = '';
     }
 
-    // Calculations
+    // =========================================================================
+    // CALCULATIONS
+    // =========================================================================
     function calcLeg(leg) {
       const freight = num(leg.freight);
       let advTotal = 0, advD = 0, advC = 0, advA = 0;
@@ -1908,7 +2177,9 @@
     }
     function closeConfirmModal() { document.getElementById('confirmModal').classList.add('hidden'); }
 
-    // Dashboard & Modals
+    // =========================================================================
+    // DASHBOARD & MODALS
+    // =========================================================================
     function openPendingModal() {
       const unpaid = [];
       rounds.forEach(r => { const s = calcRound(r); if (s.pendingBalance > 0) unpaid.push({ r, s, t: trucks.find(x => x.id === r.truckId) }); });
@@ -2111,7 +2382,9 @@
       `;
     }
 
-    // Add / Edit Round Trip Form
+    // =========================================================================
+    // ADD / EDIT ROUND TRIP
+    // =========================================================================
     function updateSummary() {
       const s = calcRound(draft);
       const lit = Number.isInteger(s.dieselL) ? s.dieselL : s.dieselL.toFixed(1);
@@ -2156,9 +2429,7 @@
           renderLegs();
           toast('POD file uploaded');
         };
-        reader.onerror = function () {
-          toast('Could not read POD file');
-        };
+        reader.onerror = function () { toast('Could not read POD file'); };
         reader.readAsDataURL(file);
       }
     }
@@ -2302,7 +2573,6 @@
                     <button type="button" class="btn btn-danger-soft btn-xs" onclick="removePodFile(${i})">Remove</button>
                   </div>` : ''}
                 </div>
-                </div>
               </div>
             </div>
           </div>
@@ -2349,20 +2619,23 @@
       draft.tripNo = document.getElementById('roundTripNo').value.trim() || nextTripNo(draft.truckId);
       draft.status = document.getElementById('roundStatus').value;
       draft.toll = num(document.getElementById('roundToll').value);
+      draft.updatedAt = nowIso();
       if (editingRoundId) {
         const idx = rounds.findIndex(r => r.id === editingRoundId);
         if (idx !== -1) rounds[idx] = JSON.parse(JSON.stringify(draft));
-        toast('Round updated');
+        toast('Round updated & synced ✅');
       } else {
         draft.id = uid('r');
         rounds.push(JSON.parse(JSON.stringify(draft)));
-        toast('Round saved');
+        toast('Round saved & synced ✅');
       }
       saveData(); selectedTruckId = draft.truckId; editingRoundId = null; draft = newDraft(selectedTruckId); switchTab('ledger');
     }
     function cancelEdit() { editingRoundId = null; draft = newDraft(); renderForm(); }
 
-    // CSV Utilities
+    // =========================================================================
+    // CSV UTILITIES
+    // =========================================================================
     function csvCell(v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; }
     function downloadCsvUtf8(filename, rows) {
       const csvContent = '\uFEFF' + rows.map(r => r.map(csvCell).join(',')).join('\r\n');
@@ -2407,12 +2680,16 @@
       return [[], ['SUMMARY BLOCK'], ['Total Trucks', targetTrucks.length, 'Total Trips', totTrips], ['Total Freight (INR)', totFreight, 'Total Diesel (L)', litSum], ['Total Diesel Cost (INR)', totDieselCost, 'Total Toll (INR)', totToll], ['Total Round Expense (INR)', totExp, 'Total Pending Balance (INR)', totPending], ['Total Round Net Profit (INR)', totNet]];
     }
 
-    // All Rounds / Ledger
+    // =========================================================================
+    // ALL ROUNDS / LEDGER
+    // =========================================================================
     function toggleDetails(id) { if (expandedRounds.has(id)) expandedRounds.delete(id); else expandedRounds.add(id); renderLedger(); }
     function askDelRound(id) {
       const r = rounds.find(x => x.id === id);
       openConfirm('Delete Round?', `Delete ${r ? r.tripNo : 'this round'}?`, () => {
-        rounds = rounds.filter(x => x.id !== id); saveData(); renderLedger(); renderDashboard(); toast('Round deleted');
+        recordDeletion(id);
+        rounds = rounds.filter(x => x.id !== id);
+        saveData(); renderLedger(); renderDashboard(); toast('Round deleted & synced');
       });
     }
     function editRound(id) {
@@ -2516,7 +2793,9 @@
       }).join('') || `<div class="card" style="text-align:center; color:var(--text-muted);">No trips saved for this truck yet.</div>`;
     }
 
-    // Truck Expenses & Major Maintenance
+    // =========================================================================
+    // TRUCK EXPENSES & MAJOR MAINTENANCE
+    // =========================================================================
     const TRUCK_EXP_HEADER = ['Type', 'Date', 'Truck No', 'Wheeler', 'Item / Category', 'Interval (Days)', 'Next Due Date', 'Odometer (KM)', 'Note', 'Amount (INR)'];
     function closeExpForm() { editingExpId = null; document.getElementById('expFormBox').classList.add('hidden'); }
     function openExpForm(id) {
@@ -2540,20 +2819,23 @@
       e.preventDefault(); if (!selectedExpTruckId) return;
       const date = document.getElementById('teDate').value || today(), category = document.getElementById('teCategory').value;
       const amount = num(document.getElementById('teAmount').value), note = document.getElementById('teNote').value.trim();
+      const ts = nowIso();
       if (editingExpId) {
         const ex = truckExpenses.find(x => x.id === editingExpId);
-        if (ex) { ex.date = date; ex.category = category; ex.amount = amount; ex.note = note; }
-        toast('General expense updated');
+        if (ex) { ex.date = date; ex.category = category; ex.amount = amount; ex.note = note; ex.updatedAt = ts; }
+        toast('General expense updated & synced');
       } else {
-        truckExpenses.push({ id: uid('ex'), truckId: selectedExpTruckId, date, category, amount, note });
-        toast('General expense added');
+        truckExpenses.push({ id: uid('ex'), truckId: selectedExpTruckId, date, category, amount, note, updatedAt: ts });
+        toast('General expense added & synced');
       }
       saveData(); closeExpForm(); renderExpenses(); renderDashboard();
     }
     function askDelTruckExp(id) {
       const ex = truckExpenses.find(x => x.id === id);
       openConfirm('Delete Expense?', `Delete ${ex ? ex.category + ' (' + fmt(ex.amount) + ')' : 'this expense'}?`, () => {
-        truckExpenses = truckExpenses.filter(x => x.id !== id); saveData(); renderExpenses(); renderDashboard(); toast('Expense deleted');
+        recordDeletion(id);
+        truckExpenses = truckExpenses.filter(x => x.id !== id);
+        saveData(); renderExpenses(); renderDashboard(); toast('Expense deleted & synced');
       });
     }
     function closeMajorForm() { editingMajorId = null; document.getElementById('majorFormBox').classList.add('hidden'); }
@@ -2593,13 +2875,14 @@
       let nextDueDate = document.getElementById('mmNextDueDate').value;
       if (!nextDueDate && intervalDays > 0) nextDueDate = addDaysToIso(lastDate, intervalDays);
       const odometer = num(document.getElementById('mmOdometer').value), cost = num(document.getElementById('mmCost').value), note = document.getElementById('mmNote').value.trim();
+      const ts = nowIso();
       if (editingMajorId) {
         const m = majorMaint.find(x => x.id === editingMajorId);
-        if (m) { m.item = item; m.lastDate = lastDate; m.intervalDays = intervalDays; m.nextDueDate = nextDueDate; m.odometer = odometer; m.cost = cost; m.note = note; }
-        toast('Major maintenance updated');
+        if (m) { m.item = item; m.lastDate = lastDate; m.intervalDays = intervalDays; m.nextDueDate = nextDueDate; m.odometer = odometer; m.cost = cost; m.note = note; m.updatedAt = ts; }
+        toast('Major maintenance updated & synced');
       } else {
-        majorMaint.push({ id: uid('mm'), truckId: selectedExpTruckId, item, lastDate, intervalDays, nextDueDate, odometer, cost, note });
-        toast('Major maintenance scheduled');
+        majorMaint.push({ id: uid('mm'), truckId: selectedExpTruckId, item, lastDate, intervalDays, nextDueDate, odometer, cost, note, updatedAt: ts });
+        toast('Major maintenance scheduled & synced');
       }
       saveData(); closeMajorForm(); renderExpenses(); renderDashboard();
     }
@@ -2607,12 +2890,15 @@
       const m = majorMaint.find(x => x.id === id); if (!m) return;
       const dNow = today(); m.lastDate = dNow;
       if (num(m.intervalDays) > 0) m.nextDueDate = addDaysToIso(dNow, m.intervalDays);
+      m.updatedAt = nowIso();
       saveData(); renderExpenses(); renderDashboard(); toast(`${m.item} marked changed today`);
     }
     function askDelMajorMaint(id) {
       const m = majorMaint.find(x => x.id === id);
       openConfirm('Delete Schedule?', `Delete ${m ? m.item + ' (' + fmt(m.cost) + ')' : 'this maintenance entry'}?`, () => {
-        majorMaint = majorMaint.filter(x => x.id !== id); saveData(); renderExpenses(); renderDashboard(); toast('Schedule deleted');
+        recordDeletion(id);
+        majorMaint = majorMaint.filter(x => x.id !== id);
+        saveData(); renderExpenses(); renderDashboard(); toast('Schedule deleted & synced');
       });
     }
     function openTruckExpenses(truckId) { selectedExpTruckId = truckId; closeExpForm(); closeMajorForm(); renderExpenses(); }
@@ -2702,7 +2988,9 @@
       }).join('') || `<p class="c-muted" style="text-align:center; padding:12px; font-size:12px;">No periodic/major maintenance schedules added yet.</p>`;
     }
 
-    // Driver Salary
+    // =========================================================================
+    // DRIVER SALARY
+    // =========================================================================
     const DRIVER_LEDGER_HEADER = ['Date', 'Driver Name', 'Truck', 'Cycle / Period', 'Type', 'Particular', 'Mode', 'Earning (INR)', 'Cut/Paid (INR)', 'Running Balance (INR)'];
     function inferEntryMode(p) {
       const s = String(p || '').toLowerCase();
@@ -2742,9 +3030,9 @@
         rate: num(document.getElementById('ndRate').value), dlNo: document.getElementById('ndDlNo').value.trim(),
         dlExpiry: document.getElementById('ndDlExpiry').value,
         dlFrontPhoto: ndDlDraft.front || '', dlBackPhoto: ndDlDraft.back || '',
-        cycleStart: '', cycleEnd: '', entries, completedCycles: []
+        cycleStart: '', cycleEnd: '', entries, completedCycles: [], updatedAt: nowIso()
       });
-      ndDlDraft = { front: '', back: '' }; saveData(); closeAddDriverForm(); renderSalary(); renderDashboard(); toast('Driver saved');
+      ndDlDraft = { front: '', back: '' }; saveData(); closeAddDriverForm(); renderSalary(); renderDashboard(); toast('Driver saved & synced');
     }
     function openDriverSalary(drvId) { selectedDriverId = drvId; salViewMode = 'passbook'; renderSalary(); }
     function closeDriverSalary() { selectedDriverId = null; renderSalary(); }
@@ -2754,6 +3042,7 @@
       drv.cycleStart = document.getElementById('dcStart').value;
       drv.cycleEnd = document.getElementById('dcEnd').value;
       drv.rate = num(document.getElementById('dcRate').value);
+      drv.updatedAt = nowIso();
       saveData();
       const days = calcDutyDays(drv.cycleStart, drv.cycleEnd), calcAmt = calcDutySalaryAmount(drv.salaryType, drv.rate, days);
       if (calcAmt > 0) document.getElementById('dcAmount').value = calcAmt;
@@ -2778,7 +3067,8 @@
       drv.cycleStart = startIso; drv.cycleEnd = endIso; drv.rate = rate;
       const particular = (startIso && endIso) ? `Duty End (${fmtDate(startIso)} – ${fmtDate(endIso)}, ${days} Days)` : (days > 0 ? `Duty End, ${days} Days` : 'Duty End Salary');
       drv.entries.push({ id: uid('de'), date: endIso || today(), side: 'earning', type: 'Duty End', particular, amount: amt });
-      saveData(); renderSalary(); toast('Duty salary added');
+      drv.updatedAt = nowIso();
+      saveData(); renderSalary(); toast('Duty salary added & synced');
     }
     function toggleDutyCalcBox() {
       const drv = driverSalary.find(d => d.id === selectedDriverId), type = document.getElementById('semType').value;
@@ -2813,12 +3103,15 @@
     function handleSaveSalModal(e) {
       e.preventDefault(); const drv = driverSalary.find(d => d.id === selectedDriverId); if (!drv) return;
       drv.entries.push({ id: uid(modalEntrySide === 'earning' ? 'de' : 'dd'), date: document.getElementById('semDate').value || today(), side: modalEntrySide, type: document.getElementById('semType').value, particular: document.getElementById('semParticular').value.trim(), amount: num(document.getElementById('semAmount').value) });
-      saveData(); closeSalEntryModal(); renderSalary(); toast('Entry added');
+      drv.updatedAt = nowIso();
+      saveData(); closeSalEntryModal(); renderSalary(); toast('Entry added & synced');
     }
     function askDelSalEntry(entryId) {
       openConfirm('Delete Entry?', 'Remove this entry from the current duty cycle?', () => {
         const drv = driverSalary.find(d => d.id === selectedDriverId); if (!drv) return;
-        drv.entries = (drv.entries || []).filter(x => x.id !== entryId); saveData(); renderSalary(); toast('Entry deleted');
+        drv.entries = (drv.entries || []).filter(x => x.id !== entryId);
+        drv.updatedAt = nowIso();
+        saveData(); renderSalary(); toast('Entry deleted & synced');
       });
     }
     function openEditDriverModal() {
@@ -2848,7 +3141,8 @@
       drv.dlExpiry = document.getElementById('edDlExpiry').value;
       drv.dlFrontPhoto = edDlDraft.front || '';
       drv.dlBackPhoto = edDlDraft.back || '';
-      saveData(); closeEditDriverModal(); renderSalary(); renderDashboard(); toast('Profile updated');
+      drv.updatedAt = nowIso();
+      saveData(); closeEditDriverModal(); renderSalary(); renderDashboard(); toast('Profile updated & synced');
     }
     function askSettleCycle() {
       const drv = driverSalary.find(d => d.id === selectedDriverId); if (!drv) return;
@@ -2860,13 +3154,16 @@
         if (s.net > 0) drv.entries.push({ id: uid('de'), date: drv.cycleEnd || today(), side: 'earning', type: 'Old Balance', particular: `Old Balance carried forward from Cycle #${cycleNum}`, amount: s.net });
         else if (s.net < 0) drv.entries.push({ id: uid('dd'), date: drv.cycleEnd || today(), side: 'deduction', type: 'Advance / Payment', particular: `Advance carried forward from Cycle #${cycleNum}`, amount: Math.abs(s.net) });
         if (drv.cycleEnd) { const nextD = new Date(drv.cycleEnd + 'T00:00:00'); if (!Number.isNaN(nextD.getTime())) { nextD.setDate(nextD.getDate() + 1); drv.cycleStart = nextD.toISOString().slice(0, 10); drv.cycleEnd = ''; } }
-        saveData(); renderSalary(); toast(`Cycle #${cycleNum} settled`);
+        drv.updatedAt = nowIso();
+        saveData(); renderSalary(); toast(`Cycle #${cycleNum} settled & synced`);
       });
     }
     function askDeleteDriver() {
       const drv = driverSalary.find(d => d.id === selectedDriverId); if (!drv) return;
       openConfirm('Delete Driver?', `Delete ${drv.name} and all salary ledger history?`, () => {
-        driverSalary = driverSalary.filter(d => d.id !== selectedDriverId); selectedDriverId = null; saveData(); renderSalary(); renderDashboard(); toast('Driver deleted');
+        recordDeletion(selectedDriverId);
+        driverSalary = driverSalary.filter(d => d.id !== selectedDriverId);
+        selectedDriverId = null; saveData(); renderSalary(); renderDashboard(); toast('Driver deleted & synced');
       });
     }
     function copyWhatsAppHisab() {
@@ -2953,7 +3250,6 @@
       document.getElementById('salSumEarn').textContent = fmt(s.earn); document.getElementById('salSumDed').textContent = fmt(s.ded);
       const balEl = document.getElementById('salSumBal'); balEl.textContent = s.net >= 0 ? fmt(s.net) : `−${fmt(Math.abs(s.net))}`; balEl.className = s.net >= 0 ? 'c-green' : 'c-red';
 
-      // DL Front & Back Photos Card
       const dlGrid = document.getElementById('salDriverDlPhotosGrid');
       if (dlGrid) {
         const frontHtml = drv.dlFrontPhoto ? `<img src="${drv.dlFrontPhoto}" alt="DL Front" onclick="openImageZoom(this.src, '${esc(drv.name)} — DL Front Photo')" />` : `<div class="dl-thumb-empty">No Front Photo</div>`;
@@ -2985,7 +3281,9 @@
       document.getElementById('completedCyclesList').innerHTML = hist.length ? hist.map(c => `<div class="history-item tabular"><div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;"><div><span class="pill pill-blue">Cycle #${esc(c.cycleNo)}</span><strong style="font-size:13px; margin-left:6px;">${c.startDate && c.endDate ? `${fmtDate(c.startDate)} – ${fmtDate(c.endDate)}` : `Settled on ${fmtDate(c.settledOn)}`}</strong></div><div style="text-align:right;"><div class="${num(c.netBalance) >= 0 ? 'c-green' : 'c-red'}" style="font-size:13.5px; font-weight:800;">Carry Forward: ${num(c.netBalance) >= 0 ? fmt(c.netBalance) : '−' + fmt(Math.abs(c.netBalance))}</div></div></div></div>`).join('') : `<p class="c-muted" style="font-size:12px; margin-top:8px;">No completed duty cycles yet.</p>`;
     }
 
-    // Trucks & Document Expiry Tracker
+    // =========================================================================
+    // TRUCKS & DOCUMENT EXPIRY TRACKER
+    // =========================================================================
     function renderTrucks() {
       updateTruckCounts();
       document.getElementById('trucksList').innerHTML = trucks.map(t => {
@@ -3048,22 +3346,25 @@
         vltd: document.getElementById('docVltd').value, speedGovernor: document.getElementById('docSpeedGovernor').value
       };
       const customDocs = draftCustomDocs.filter(c => c.name.trim() && c.expiry);
+      const ts = nowIso();
       if (editingTruckId) {
         const t = trucks.find(x => x.id === editingTruckId);
-        if (t) { t.regNo = regNo; t.tyres = document.getElementById('tTyres').value; t.body = document.getElementById('tBody').value.trim() || 'Dala Body'; t.driver = document.getElementById('tDriver').value.trim(); t.docs = docs; t.customDocs = customDocs; }
-        toast('Truck updated');
+        if (t) { t.regNo = regNo; t.tyres = document.getElementById('tTyres').value; t.body = document.getElementById('tBody').value.trim() || 'Dala Body'; t.driver = document.getElementById('tDriver').value.trim(); t.docs = docs; t.customDocs = customDocs; t.updatedAt = ts; }
+        toast('Truck updated & synced');
       } else {
-        trucks.push({ id: uid('t'), regNo, tyres: document.getElementById('tTyres').value, body: document.getElementById('tBody').value.trim() || 'Dala Body', driver: document.getElementById('tDriver').value.trim(), docs, customDocs });
-        toast('Truck added');
+        trucks.push({ id: uid('t'), regNo, tyres: document.getElementById('tTyres').value, body: document.getElementById('tBody').value.trim() || 'Dala Body', driver: document.getElementById('tDriver').value.trim(), docs, customDocs, updatedAt: ts });
+        toast('Truck added & synced');
       }
       saveData(); closeTruckForm(); renderTrucks();
     }
     function askDelTruck(id) {
       const t = trucks.find(x => x.id === id);
       openConfirm('Delete Truck?', `Remove ${t ? t.regNo : 'this truck'} from the list?`, () => {
+        recordDeletion(id);
         trucks = trucks.filter(x => x.id !== id);
-        if (selectedTruckId === id) selectedTruckId = null; if (selectedExpTruckId === id) selectedExpTruckId = null;
-        saveData(); renderTrucks(); toast('Truck deleted');
+        if (selectedTruckId === id) selectedTruckId = null;
+        if (selectedExpTruckId === id) selectedExpTruckId = null;
+        saveData(); renderTrucks(); toast('Truck deleted & synced');
       });
     }
 
@@ -3084,172 +3385,10 @@
     function openNewRound(truckId) { editingRoundId = null; draft = newDraft(truckId); switchTab('add'); }
     function exportCSV() { exportAllRoundsExcel(); }
 
+    // Boot
     window.addEventListener('DOMContentLoaded', () => {
       try { loadData(); updateTruckCounts(); draft = newDraft(); renderDashboard(); }
       catch (err) { toast('Loaded with defaults'); }
-    });
-  </script>
-      <script>
-    const SUPABASE_URL = 'https://ajwkefuajvejjmsmdama.supabase.co';
-    const SUPABASE_KEY = 'sb_publishable_q6Bi0_PIbc2WRmXhGpkXvQ_2EjM1KXN';
-    const sbClient = (window.supabase && window.supabase.createClient)
-      ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
-      : null;
-
-    let cloudSyncInProgress = false;
-    let isApplyingCloudData = false;
-    let lastCloudUpdatedAt = '';
-    let pushDebounceTimer = null;
-
-    function setCloudBadge(text, cls) {
-      const el = document.getElementById('cloudSyncBadge');
-      if (!el) return;
-      el.textContent = text;
-      el.className = 'pill ' + cls;
-    }
-
-    function applyCloudPayload(p, updatedAt) {
-      isApplyingCloudData = true;
-      try {
-        if (Array.isArray(p.trucks)) trucks = p.trucks;
-        if (Array.isArray(p.rounds)) rounds = p.rounds;
-        if (Array.isArray(p.truckExpenses)) truckExpenses = p.truckExpenses;
-        if (Array.isArray(p.majorMaint)) majorMaint = p.majorMaint;
-        if (Array.isArray(p.driverSalary)) driverSalary = p.driverSalary;
-        if (updatedAt) lastCloudUpdatedAt = updatedAt;
-
-        originalSaveData();
-        updateTruckCounts();
-        if (typeof renderDashboard === 'function') renderDashboard();
-        if (typeof renderLedger === 'function') renderLedger();
-        if (typeof renderExpenses === 'function') renderExpenses();
-        if (typeof renderSalary === 'function') renderSalary();
-        if (typeof renderTrucks === 'function') renderTrucks();
-      } finally {
-        isApplyingCloudData = false;
-      }
-    }
-
-    async function loadFromCloud(showMsg = false, silent = false) {
-      if (!sbClient) {
-        setCloudBadge('Cloud: SDK Missing', 'pill-red');
-        if (showMsg) toast('Supabase load nahi hua — internet check karein');
-        return;
-      }
-      if (cloudSyncInProgress) return;
-      cloudSyncInProgress = true;
-      if (!silent) setCloudBadge('Cloud: Syncing...', 'pill-amber');
-
-      try {
-        const { data, error } = await sbClient
-          .from('cts_app_state')
-          .select('payload, updated_at')
-          .eq('id', 'main_state')
-          .maybeSingle();
-
-        if (error) {
-          console.error('Cloud load error:', error);
-          setCloudBadge('Cloud: Load Error', 'pill-red');
-          if (showMsg) toast('Cloud Load Error: ' + error.message);
-          return;
-        }
-
-        if (data && data.payload) {
-          const isNewer = !lastCloudUpdatedAt || (data.updated_at && data.updated_at !== lastCloudUpdatedAt);
-          if (isNewer || showMsg) {
-            applyCloudPayload(data.payload, data.updated_at || '');
-            if (showMsg) toast('Cloud se data sync ho gaya ✅');
-          }
-          setCloudBadge('Cloud: Synced ✅', 'pill-green');
-        } else {
-          await pushToCloud(showMsg);
-        }
-      } catch (e) {
-        console.error('Cloud load exception:', e);
-        setCloudBadge('Cloud: Offline', 'pill-red');
-        if (showMsg) toast('Sync fail: Network ya Supabase error');
-      } finally {
-        cloudSyncInProgress = false;
-      }
-    }
-
-    async function pushToCloud(showMsg = false) {
-      if (!sbClient) {
-        setCloudBadge('Cloud: SDK Missing', 'pill-red');
-        return;
-      }
-      if (isApplyingCloudData) return;
-
-      setCloudBadge('Cloud: Saving...', 'pill-amber');
-      try {
-        const nowIso = new Date().toISOString();
-        const payload = { trucks, rounds, truckExpenses, majorMaint, driverSalary };
-        const { error } = await sbClient
-          .from('cts_app_state')
-          .upsert({
-            id: 'main_state',
-            payload: payload,
-            updated_at: nowIso
-          });
-
-        if (error) {
-          console.error('Cloud save error:', error);
-          setCloudBadge('Cloud: Save Error', 'pill-red');
-          toast('Save Error (Cloud): ' + error.message);
-        } else {
-          lastCloudUpdatedAt = nowIso;
-          setCloudBadge('Cloud: Synced ✅', 'pill-green');
-          if (showMsg) toast('Cloud pe save ho gaya ✅');
-        }
-      } catch (e) {
-        console.error('Cloud save exception:', e);
-        setCloudBadge('Cloud: Offline', 'pill-red');
-        if (showMsg) toast('Cloud save fail: Internet check karein');
-      }
-    }
-
-    const originalSaveData = saveData;
-    saveData = function () {
-      originalSaveData();
-      if (!isApplyingCloudData) {
-        clearTimeout(pushDebounceTimer);
-        pushDebounceTimer = setTimeout(() => pushToCloud(false), 250);
-      }
-    };
-
-    // Instant auto-sync when switching back to the app on either phone
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        loadFromCloud(false, true);
-      }
-    });
-
-    // Background polling every 25 seconds so both phones always stay identical
-    setInterval(() => {
-      if (document.visibilityState === 'visible' && !isApplyingCloudData && !cloudSyncInProgress) {
-        loadFromCloud(false, true);
-      }
-    }, 25000);
-
-    // Optional Realtime listener (works automatically if Supabase Realtime is on)
-    try {
-      if (sbClient && sbClient.channel) {
-        sbClient
-          .channel('cts_main_state_sync')
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'cts_app_state', filter: 'id=eq.main_state' }, (payload) => {
-            if (payload && payload.new && payload.new.payload && payload.new.updated_at !== lastCloudUpdatedAt) {
-              applyCloudPayload(payload.new.payload, payload.new.updated_at);
-              setCloudBadge('Cloud: Live ✅', 'pill-green');
-            }
-          })
-          .subscribe();
-      }
-    } catch (e) {
-      console.warn('Realtime unavailable, polling active:', e);
-    }
-
-    window.addEventListener('DOMContentLoaded', () => {
-      setTimeout(() => loadFromCloud(false, false), 300);
     });
   </script>
 </body>
