@@ -1253,7 +1253,7 @@
       <form onsubmit="handleClearAllDataPassword(event)">
         <div class="modal-body">
           <p style="font-size:13px; color:var(--text-muted); margin-bottom:12px;">
-            चेतावनी: यह सभी ट्रक, ट्रिप लेजर, खर्च, मेजर मेंटेनेंस और ड्राइवर सैलरी का सारा डेटा स्थायी रूप से डिलीट कर देगा। कृपया जारी रखने के लिए पासवर्ड दर्ज करें।
+            चेतावनी: यह इस डिवाइस का लोकल डेटा साफ़ करेगा (क्लाउड डेटा सुरक्षित रखने के लिए कृपया पासवर्ड दर्ज करें और सोच-समझकर उपयोग करें)।
           </p>
           <div class="field">
             <label for="clearDataPwdInput">Password *</label>
@@ -1457,10 +1457,18 @@
     // =========================================================================
     // SUPABASE REST CLOUD + CONFLICT-FREE SMART MERGE SYNC ENGINE
     // =========================================================================
+    function sanitizeSupabaseUrl(rawUrl) {
+      let u = String(rawUrl || '').trim();
+      if (!u) return DEFAULT_SB_URL;
+      u = u.replace(/\/+$/, '');
+      u = u.replace(/\/rest\/v1(\/.*)?$/i, '');
+      u = u.replace(/\/+$/, '');
+      return u || DEFAULT_SB_URL;
+    }
     function getSupabaseConfig() {
       let cfg = {};
       try { cfg = JSON.parse(localStorage.getItem(SB_CONFIG_KEY) || '{}'); } catch (e) {}
-      const url = (cfg.url || DEFAULT_SB_URL).replace(/\/+$/, '');
+      const url = sanitizeSupabaseUrl(cfg.url || DEFAULT_SB_URL);
       const key = (cfg.key || DEFAULT_SB_KEY).trim();
       return { url, key };
     }
@@ -1560,15 +1568,47 @@
       });
     }
 
-    function applyMergedState(cloudPayload) {
+    function applyMergedState(cloudPayload, preferCloud = false) {
       const mergedDel = mergeDeletedIds(deletedIds, (cloudPayload && cloudPayload.deletedIds) || {});
       deletedIds = mergedDel;
 
-      trucks = mergeCollections(trucks, (cloudPayload && cloudPayload.trucks) || [], deletedIds);
-      rounds = mergeCollections(rounds, (cloudPayload && cloudPayload.rounds) || [], deletedIds);
-      truckExpenses = mergeCollections(truckExpenses, (cloudPayload && cloudPayload.truckExpenses) || [], deletedIds);
-      majorMaint = mergeCollections(majorMaint, (cloudPayload && cloudPayload.majorMaint) || [], deletedIds);
-      driverSalary = mergeCollections(driverSalary, (cloudPayload && cloudPayload.driverSalary) || [], deletedIds);
+      if (preferCloud) {
+        // Cloud is source of truth when opening/syncing from cloud: keep cloud items,
+        // and only keep local items that were explicitly created/edited AFTER cloud updatedAt
+        const cloudTs = (cloudPayload && cloudPayload.updatedAt) || BASE_SEED_TIME;
+        const keepNewerLocal = (localArr, cloudArr) => {
+          const cMap = new Map((Array.isArray(cloudArr) ? cloudArr : []).filter(x => x && x.id).map(x => [x.id, x]));
+          (Array.isArray(localArr) ? localArr : []).forEach(item => {
+            if (!item || !item.id) return;
+            const delTs = deletedIds[item.id];
+            if (delTs && delTs >= (item.updatedAt || BASE_SEED_TIME)) return;
+            const cItem = cMap.get(item.id);
+            if (!cItem) {
+              if ((item.updatedAt || '') > cloudTs) cMap.set(item.id, item);
+            } else {
+              if ((item.updatedAt || BASE_SEED_TIME) > (cItem.updatedAt || BASE_SEED_TIME)) {
+                cMap.set(item.id, item);
+              }
+            }
+          });
+          return Array.from(cMap.values()).filter(item => {
+            const delTs = deletedIds[item.id];
+            return !(delTs && delTs >= (item.updatedAt || BASE_SEED_TIME));
+          });
+        };
+
+        trucks = keepNewerLocal(trucks, (cloudPayload && cloudPayload.trucks) || []);
+        rounds = keepNewerLocal(rounds, (cloudPayload && cloudPayload.rounds) || []);
+        truckExpenses = keepNewerLocal(truckExpenses, (cloudPayload && cloudPayload.truckExpenses) || []);
+        majorMaint = keepNewerLocal(majorMaint, (cloudPayload && cloudPayload.majorMaint) || []);
+        driverSalary = keepNewerLocal(driverSalary, (cloudPayload && cloudPayload.driverSalary) || []);
+      } else {
+        trucks = mergeCollections(trucks, (cloudPayload && cloudPayload.trucks) || [], deletedIds);
+        rounds = mergeCollections(rounds, (cloudPayload && cloudPayload.rounds) || [], deletedIds);
+        truckExpenses = mergeCollections(truckExpenses, (cloudPayload && cloudPayload.truckExpenses) || [], deletedIds);
+        majorMaint = mergeCollections(majorMaint, (cloudPayload && cloudPayload.majorMaint) || [], deletedIds);
+        driverSalary = mergeCollections(driverSalary, (cloudPayload && cloudPayload.driverSalary) || [], deletedIds);
+      }
 
       normalizeAllArrays();
       writeLocalOnly();
@@ -1643,15 +1683,13 @@
       syncInFlight = true;
       if (showToast || pushAfterMerge) setCloudBadge('Cloud: Syncing...', 'pill-amber');
       try {
-        // 1. Always PULL latest from Supabase first (ZERO OVERWRITE)
         const cloudPayload = await fetchCloudState();
         if (cloudPayload) {
-          applyMergedState(cloudPayload);
+          applyMergedState(cloudPayload, !pushAfterMerge);
         } else {
           writeLocalOnly();
           refreshAllViews();
         }
-        // 2. If pushing changes or cloud was empty, UPSERT merged payload
         if (pushAfterMerge || !cloudPayload) {
           const mergedPayload = buildPayload();
           await upsertCloudState(mergedPayload);
@@ -1723,7 +1761,7 @@
     }
     function saveSupabaseConfig(e) {
       e.preventDefault();
-      const url = document.getElementById('sbUrlInput').value.trim().replace(/\/+$/, '');
+      const url = sanitizeSupabaseUrl(document.getElementById('sbUrlInput').value);
       const key = document.getElementById('sbKeyInput').value.trim();
       localStorage.setItem(SB_CONFIG_KEY, JSON.stringify({ url, key }));
       closeSupabaseConfigModal();
